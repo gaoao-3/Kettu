@@ -1,0 +1,98 @@
+name: Sync Upstream KettuAI/Kettu
+
+on:
+  schedule:
+    # Daily at 02:15 UTC (10:15 Asia/Shanghai)
+    - cron: "15 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sync-upstream-kettu
+  cancel-in-progress: false
+
+jobs:
+  sync-upstream:
+    if: github.repository != 'KettuAI/Kettu'
+    name: Mirror upstream & open sync PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream KettuAI/Kettu and update upstream-main mirror
+        id: fetch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/KettuAI/Kettu.git || git remote set-url upstream https://github.com/KettuAI/Kettu.git
+          git fetch upstream main --tags
+          git push origin refs/remotes/upstream/main:refs/heads/upstream-main --force
+
+          AHEAD_COUNT="$(git rev-list --count HEAD..upstream/main)"
+          UPSTREAM_SHA="$(git rev-parse --short upstream/main)"
+          UPSTREAM_TAG="$(git describe --tags --abbrev=0 upstream/main 2>/dev/null || echo "$UPSTREAM_SHA")"
+          echo "ahead=${AHEAD_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "upstream_tag=${UPSTREAM_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Upstream KettuAI/Kettu (${UPSTREAM_TAG} @ ${UPSTREAM_SHA}) is ${AHEAD_COUNT} commit(s) ahead of fork main."
+
+      - name: Attempt clean merge into sync/upstream-main and open PR or conflict issue
+        if: steps.fetch.outputs.ahead != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          UPSTREAM_TAG="${{ steps.fetch.outputs.upstream_tag }}"
+          COMMIT_LIST="$(git log --oneline -n 30 HEAD..upstream/main | sed 's/^/- /')"
+
+          git checkout -B sync/upstream-main main
+          if git merge --no-edit upstream/main; then
+            git push origin sync/upstream-main --force
+            PR_TITLE="chore: sync upstream KettuAI/Kettu (${UPSTREAM_TAG} / ${UPSTREAM_SHA})"
+            cat > /tmp/sync-body.md <<EOF
+          Automated upstream sync from \`KettuAI/Kettu:main\` (\`${UPSTREAM_TAG}\` @ \`${UPSTREAM_SHA}\`).
+
+          ### Upstream Commits Included (up to 30)
+          ${COMMIT_LIST}
+
+          > Clean merge succeeded automatically. Bump \`tools/fcm-daemon/fork-version.txt\` if releasing a new version and merge into \`main\`.
+          EOF
+            EXISTING_PR="$(gh pr list --head sync/upstream-main --base main --state open --json number --jq '.[0].number // empty')"
+            if [ -n "$EXISTING_PR" ]; then
+              gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file /tmp/sync-body.md
+            else
+              gh pr create --base main --head sync/upstream-main --title "$PR_TITLE" --body-file /tmp/sync-body.md
+            fi
+          else
+            CONFLICTS="$(git diff --name-only --diff-filter=U | sed 's/^/- `/' | sed 's/$/`/')"
+            git merge --abort || true
+            ISSUE_TITLE="[Upstream Sync] Manual merge needed for KettuAI/Kettu (${UPSTREAM_TAG} / ${UPSTREAM_SHA})"
+            cat > /tmp/conflict-body.md <<EOF
+          Upstream \`KettuAI/Kettu:main\` (\`${UPSTREAM_TAG}\` @ \`${UPSTREAM_SHA}\`) has new commits that conflicted with fork \`main\`.
+
+          ### Upstream Commits
+          ${COMMIT_LIST}
+
+          ### Conflicting Files
+          ${CONFLICTS}
+          EOF
+            EXISTING_ISSUE="$(gh issue list --state open --search "[Upstream Sync] in:title" --json number --jq '.[0].number // empty')"
+            if [ -n "$EXISTING_ISSUE" ]; then
+              gh issue edit "$EXISTING_ISSUE" --title "$ISSUE_TITLE" --body-file /tmp/conflict-body.md
+            else
+              gh issue create --title "$ISSUE_TITLE" --body-file /tmp/conflict-body.md
+            fi
+          fi

@@ -1,8 +1,22 @@
-# Kettu Android FCM Daemon Auto-Sync
+# Kettu Fork Headless Daemon Release & Sync Tools
 
-Automatically tracks upstream `KettuAI/Kettu` updates, builds a standalone cross-platform `remote-host.cjs` with end-to-end encrypted Android FCM support, and patches any installed official Kettu daemon without interrupting active agent sessions.
+Builds and publishes this fork's **full headless daemon bundle** (`kettu-daemon-bundle.tar.gz`) as well as the legacy zero-interruption standalone `remote-host.cjs` FCM patch, tracking upstream `KettuAI/Kettu` updates automatically.
 
-## Quick Install (One-Liner)
+## Full Headless Daemon Install (Recommended)
+
+Downloads the SHA-256 verified `kettu-daemon-bundle.tar.gz` (all 10 daemon entrypoints, `chunks/`, and `quickjs.wasm`), backs up the original `daemon/` once, preserves `daemon/node_modules` (`node-pty`), extracts atomically, and restarts the daemon service:
+
+```bash
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh | bash
+```
+
+Options:
+- `--version <ver>` — target a specific `~/.local/share/kettu/versions/<ver>` directory
+- `--local-bundle <path>` — install from a local `kettu-daemon-bundle.tar.gz` tarball
+- `--no-restart` — extract without restarting `kettu.service` / `launchd`
+- `--restore` — restore the backed-up original `daemon.orig-<ver>` directory
+
+## Legacy `remote-host.cjs` Hot-Patch (Zero Session Interruption)
 
 ### Linux / macOS
 
@@ -20,7 +34,7 @@ curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/
 irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex
 ```
 
-## Restore Official Daemon / Remove Watcher
+## Restore / Remove Watcher
 
 ```bash
 # Restore backed-up official remote-host.cjs:
@@ -30,13 +44,12 @@ irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install
 ~/.local/bin/kettu-fcm-daemon-sync.sh --uninstall-watcher
 ```
 
-## How Auto-Sync Works
+## Release Pipeline & Versioning
 
-1. **Cloud CI** (`.github/workflows/sync-fcm-daemon.yml`) runs every 6 hours:
-   - Fetches upstream `KettuAI/Kettu` `main` and rebases `feat/android-fcm-push` cleanly on top.
-   - Runs push unit tests (`push.test.ts`, `notifications.test.ts`, `push-sender.test.ts`).
-   - Builds a zero-chunk standalone `remote-host.cjs` via `tools/fcm-daemon/sync-and-build.mjs`.
-   - Publishes `remote-host.cjs`, `SHA256SUMS.txt`, `manifest.json`, and install scripts to the rolling **`fcm-daemon-latest`** release.
-2. **Local Watcher** (`systemd --user` path + timer on Linux, `LaunchAgent` on macOS):
-   - Watches `~/.local/share/kettu/versions` (or `~/Library/Application Support/kettu/versions`) so whenever official Kettu auto-updates to a new version (`0.1.41`, `0.1.42`, ...), `remote-host.cjs` is automatically re-verified and patched within seconds.
-   - Only restarts `remote-host.cjs` (active agent sessions remain untouched).
+1. **Fork version**: Set in [`fork-version.txt`](./fork-version.txt) (e.g. `0.1.42-fluid1`). `sync-and-build.mjs` temporarily injects this version into `package.json` during Vite bundling so `kettu --version` and remote host version checks report the exact fork release, then restores `package.json` cleanly in `finally` to avoid upstream merge conflicts.
+2. **Fork Daemon Release CI** (`.github/workflows/sync-fcm-daemon.yml`):
+   - Triggers on every push to `main` (ignoring Markdown/docs changes) or manual `workflow_dispatch`.
+   - Runs Vitest push/notification unit tests and executes `node tools/fcm-daemon/sync-and-build.mjs`.
+   - Publishes BOTH a versioned Latest Release (`v<fork-version>`) and the rolling `fcm-daemon-latest` release containing `kettu-daemon-bundle.tar.gz`, `remote-host.cjs`, `SHA256SUMS.txt`, `manifest.json`, `latest.json`, `install-fork-daemon.sh`, `install-fcm-daemon.sh`, and `install-fcm-daemon.ps1`.
+3. **Daily Upstream Sync** (`.github/workflows/sync-upstream.yml`):
+   - Mirrors `KettuAI/Kettu:main` into `upstream-main` daily and opens a sync PR (or conflict Issue) against `main`.

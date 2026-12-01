@@ -1,151 +1,129 @@
-name: Sync & Publish FCM Daemon
+name: Fork Daemon Release
 
 on:
-  schedule:
-    # Sync with upstream KettuAI/Kettu every 6 hours
-    - cron: '17 */6 * * *'
   push:
     branches:
-      - feat/android-fcm-push
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       force_publish:
-        description: 'Force rebuild and republish fcm-daemon-latest even if unchanged'
+        description: "Force rebuild and republish Latest Release + fcm-daemon-latest"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: sync-fcm-daemon
-  cancel-in-progress: false
+  group: fork-daemon-release-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  sync-and-publish:
+  build-and-publish:
+    if: github.repository != 'KettuAI/Kettu'
+    name: Build & Publish Fork Daemon Bundle
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout feat/android-fcm-push
+      - name: Checkout fork main
         uses: actions/checkout@v5
         with:
-          ref: feat/android-fcm-push
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Rebase onto latest upstream KettuAI/Kettu main
-        id: rebase
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git remote add upstream https://github.com/KettuAI/Kettu.git || git remote set-url upstream https://github.com/KettuAI/Kettu.git
-          git fetch upstream main --depth=200 || git fetch upstream main
-
-          OLD_HEAD="$(git rev-parse HEAD)"
-          UPSTREAM_HEAD="$(git rev-parse upstream/main)"
-          MERGE_BASE="$(git merge-base HEAD upstream/main)"
-
-          if [ "$MERGE_BASE" != "$UPSTREAM_HEAD" ]; then
-            echo "Upstream moved ($MERGE_BASE -> $UPSTREAM_HEAD); rebasing feat/android-fcm-push..."
-            git rebase upstream/main
-            git push --force-with-lease origin HEAD:feat/android-fcm-push
-            echo "rebased=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Already up to date with upstream/main ($UPSTREAM_HEAD)."
-            echo "rebased=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          # Also keep fork main in sync with upstream/main when fast-forwardable
-          git push origin upstream/main:refs/heads/main || true
-
-          NEW_HEAD="$(git rev-parse HEAD)"
-          echo "head=$NEW_HEAD" >> "$GITHUB_OUTPUT"
-          echo "upstream_head=$UPSTREAM_HEAD" >> "$GITHUB_OUTPUT"
-
-      - name: Check if fcm-daemon-latest already matches HEAD
-        id: check
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if [ "${{ github.event.inputs.force_publish }}" = "true" ] || [ "${{ github.event_name }}" = "push" ] || [ "${{ steps.rebase.outputs.rebased }}" = "true" ]; then
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          PUBLISHED_COMMIT="$(gh release download fcm-daemon-latest -p manifest.json -O - 2>/dev/null | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.commit || '')" 2>/dev/null || true)"
-          if [ "$PUBLISHED_COMMIT" = "${{ steps.rebase.outputs.head }}" ]; then
-            echo "fcm-daemon-latest already built for $PUBLISHED_COMMIT; skipping."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Setup Node.js
-        if: steps.check.outputs.should_build == 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
 
       - name: Setup pnpm
-        if: steps.check.outputs.should_build == 'true'
         uses: pnpm/action-setup@v4
 
       - name: Install dependencies (skip Electron binary download)
-        if: steps.check.outputs.should_build == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Run FCM tests and build standalone remote-host.cjs
-        if: steps.check.outputs.should_build == 'true'
+      - name: Run tests and build full daemon bundle + standalone remote-host.cjs
+        env:
+          GH_REPO: ${{ github.repository }}
         run: node tools/fcm-daemon/sync-and-build.mjs
 
-      - name: Publish rolling fcm-daemon-latest release
-        if: steps.check.outputs.should_build == 'true'
+      - name: Publish versioned Latest Release and rolling fcm-daemon-latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          UPSTREAM_HEAD: ${{ steps.rebase.outputs.upstream_head }}
-          BRANCH_HEAD: ${{ steps.rebase.outputs.head }}
         run: |
-          SHA="$(awk '{print $1}' out/fcm-daemon/SHA256SUMS.txt)"
-          {
-            echo "Automated standalone \`remote-host.cjs\` build with Android FCM end-to-end encrypted push support."
-            echo ""
-            echo "- **Upstream base**: \`${UPSTREAM_HEAD}\`"
-            echo "- **Branch commit**: \`${BRANCH_HEAD}\`"
-            echo "- **SHA-256**: \`${SHA}\`"
-            echo ""
-            echo "### Quick Install (Linux / macOS)"
-            echo '```bash'
-            echo 'curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher'
-            echo '```'
-            echo ""
-            echo "### Quick Install (Windows PowerShell)"
-            echo '```powershell'
-            echo 'irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex'
-            echo '```'
-          } > out/fcm-daemon/RELEASE_NOTES.md
+          set -euo pipefail
+          chmod +x tools/fcm-daemon/install-fork-daemon.sh tools/fcm-daemon/install-fcm-daemon.sh
+          VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('out/fcm-daemon/manifest.json','utf8')).version)")"
+          TAG="v${VERSION}"
+          BUNDLE_SHA="$(node -e "console.log(JSON.parse(require('fs').readFileSync('out/fcm-daemon/manifest.json','utf8')).bundle.sha256)")"
+          REMOTE_SHA="$(node -e "console.log(JSON.parse(require('fs').readFileSync('out/fcm-daemon/manifest.json','utf8')).sha256)")"
+          SHORT_SHA="${GITHUB_SHA::8}"
+          RECENT_CHANGES="$(git log --no-merges --pretty=format:'- %s (`%h`)' -n 10)"
 
+          cat > out/fcm-daemon/notes.md <<EOF
+          ## Kettu Daemon — Fluid Community Fork (\`${VERSION}\`)
+
+          Full headless daemon bundle (\`kettu-daemon-bundle.tar.gz\`) + backwards-compatible standalone \`remote-host.cjs\` built from \`${GH_REPO}\` (\`${SHORT_SHA}\`).
+
+          - **Version**: \`${VERSION}\` (\`${TAG}\`)
+          - **Full Bundle SHA-256**: \`${BUNDLE_SHA}\`
+          - **Standalone \`remote-host.cjs\` SHA-256**: \`${REMOTE_SHA}\`
+
+          ### Quick Full Daemon Update (Linux / macOS)
+          \`\`\`bash
+          curl -fsSL https://github.com/${GH_REPO}/releases/latest/download/install-fork-daemon.sh | bash
+          \`\`\`
+
+          ### Legacy FCM-Only Patch (Linux / macOS)
+          \`\`\`bash
+          curl -fsSL https://github.com/${GH_REPO}/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher
+          \`\`\`
+
+          ### Recent Changes
+          ${RECENT_CHANGES}
+          EOF
+
+          ASSETS=(
+            out/fcm-daemon/kettu-daemon-bundle.tar.gz
+            out/fcm-daemon/remote-host.cjs
+            out/fcm-daemon/SHA256SUMS.txt
+            out/fcm-daemon/manifest.json
+            out/fcm-daemon/latest.json
+            tools/fcm-daemon/install-fork-daemon.sh
+            tools/fcm-daemon/install-fcm-daemon.sh
+            tools/fcm-daemon/install-fcm-daemon.ps1
+          )
+
+          # 1. Versioned Latest Release (used by Android DaemonUpdateHelper & install-fork-daemon.sh)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Kettu Daemon ${VERSION}" \
+              --notes-file out/fcm-daemon/notes.md \
+              --prerelease=false \
+              --latest
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Kettu Daemon ${VERSION}" \
+              --notes-file out/fcm-daemon/notes.md \
+              --latest
+          fi
+
+          # 2. Rolling fcm-daemon-latest tag (backwards compatibility for existing watchers)
           if gh release view fcm-daemon-latest >/dev/null 2>&1; then
             gh release edit fcm-daemon-latest \
-              --title "FCM Daemon Latest (Auto-Synced)" \
-              --notes-file out/fcm-daemon/RELEASE_NOTES.md \
-              --target feat/android-fcm-push
-            gh release upload fcm-daemon-latest --clobber \
-              out/fcm-daemon/remote-host.cjs \
-              out/fcm-daemon/SHA256SUMS.txt \
-              out/fcm-daemon/manifest.json \
-              tools/fcm-daemon/install-fcm-daemon.sh \
-              tools/fcm-daemon/install-fcm-daemon.ps1
+              --title "FCM Daemon Latest (${VERSION})" \
+              --notes-file out/fcm-daemon/notes.md \
+              --prerelease
+            gh release upload fcm-daemon-latest "${ASSETS[@]}" --clobber
           else
-            gh release create fcm-daemon-latest \
-              --title "FCM Daemon Latest (Auto-Synced)" \
-              --notes-file out/fcm-daemon/RELEASE_NOTES.md \
-              --target feat/android-fcm-push \
-              --prerelease \
-              out/fcm-daemon/remote-host.cjs \
-              out/fcm-daemon/SHA256SUMS.txt \
-              out/fcm-daemon/manifest.json \
-              tools/fcm-daemon/install-fcm-daemon.sh \
-              tools/fcm-daemon/install-fcm-daemon.ps1
+            gh release create fcm-daemon-latest "${ASSETS[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "FCM Daemon Latest (${VERSION})" \
+              --notes-file out/fcm-daemon/notes.md \
+              --prerelease
           fi

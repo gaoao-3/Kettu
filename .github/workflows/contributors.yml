@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   update:
+    if: github.repository == 'KettuAI/Kettu'
     name: Refresh README contributors wall
     runs-on: ubuntu-24.04
     permissions:

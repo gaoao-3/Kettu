@@ -5,36 +5,37 @@
     <source media="(prefers-color-scheme: dark)" srcset="./assets/lockup-horizontal-dark.svg">
     <img src="./assets/lockup-horizontal.svg" alt="Kettu" width="280">
   </picture>
+  <br>
+  无头 Daemon · Fluid 社区增强版
 </h1>
 
 <p>
-  <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=release&style=flat-square&labelColor=3f3f46&color=fa5615" alt="Latest release"></a>
-  <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/github/downloads/KettuAI/Kettu/total?label=downloads&style=flat-square&labelColor=3f3f46&color=15803d" alt="Downloads"></a>
-  <a href="#install"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Web-2563eb?style=flat-square&labelColor=3f3f46" alt="Supported platforms"></a>
-  <a href="#agents"><img src="https://img.shields.io/badge/agents-48-0f766e?style=flat-square&labelColor=3f3f46" alt="48 coding agents"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?style=flat-square&labelColor=3f3f46&color=71717a" alt="License"></a>
-  <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-ffb003?style=flat-square&labelColor=3f3f46" alt="LINUX DO"></a>
+  <a href="https://github.com/gaoao-3/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/gaoao-3/Kettu?include_prereleases&label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=3f3f46&color=fa5615" alt="最新版本"></a>
+  <a href="https://github.com/gaoao-3/Kettu/releases"><img src="https://img.shields.io/github/downloads/gaoao-3/Kettu/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square&labelColor=3f3f46&color=15803d" alt="总下载量"></a>
+  <a href="https://github.com/KettuAI/Kettu"><img src="https://img.shields.io/badge/%E4%B8%8A%E6%B8%B8-KettuAI%2FKettu-6366f1?style=flat-square&labelColor=3f3f46" alt="上游 KettuAI/Kettu"></a>
+  <a href="#安装"><img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux%20%7C%20macOS%20%7C%20Windows-2563eb?style=flat-square&labelColor=3f3f46" alt="支持平台"></a>
+  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-48-0f766e?style=flat-square&labelColor=3f3f46" alt="支持 48 款 Agent"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="AGPL-3.0 开源许可证"></a>
 </p>
 
-<h3>Beauty is productivity.</h3>
+<h3>颜值也是生产力 —— 持续同步上游并支持独立定制的 Kettu 无头 Daemon。</h3>
 
 <p>
-  One native-feeling workbench for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode</b>, <b>Pi</b>, and 44 more coding agents —<br>
-  side by side on your desktop, and in your pocket wherever you go.
+  基于 <a href="https://github.com/KettuAI/Kettu"><b>KettuAI/Kettu</b></a> 持续跟进上游维护的社区增强 Fork —— 保留全部官方桌面与无头 Daemon 特性并每日自动追踪上游更新，额外提供 <b>全量无头 Daemon 包一键发布与部署（<code>kettu-daemon-bundle.tar.gz</code>）</b>、<b>Android 端到端加密 FCM 离线推送</b> 以及与 <a href="https://github.com/gaoao-3/android"><b>gaoao-3/android</b></a> 无缝联动的远程检查更新与一键升级通道。
 </p>
 
 <p>
-  <a href="#install"><b>Download</b></a> ·
-  <a href="https://app.kettu.sh">Web App</a> ·
-  <a href="https://www.kettu.sh">Website</a> ·
-  <a href="https://www.kettu.sh/docs/">Docs</a> ·
-  <a href="https://github.com/KettuAI/relay">Self-Hosted Relay</a> ·
-  <a href="./ROADMAP.md">Roadmap</a> ·
-  <a href="https://www.kettu.sh/contributors/">Contributors</a> ·
+  <a href="#安装"><b>立即部署</b></a> ·
+  <a href="https://github.com/gaoao-3/android">Android 增强版</a> ·
+  <a href="https://github.com/KettuAI/Kettu">上游桌面端</a> ·
+  <a href="https://app.kettu.sh">网页版</a> ·
+  <a href="https://www.kettu.sh/zh-CN/">官网</a> ·
+  <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> ·
+  <a href="https://github.com/KettuAI/relay">自建中继</a> ·
+  <a href="./ROADMAP.zh-CN.md">路线图</a> ·
   <a href="https://kettu.sh/discord">Discord</a> ·
-  <a href="https://t.me/KettuAI">Telegram</a> ·
-  <a href="https://www.kettu.sh/community/">Community</a> ·
-  <a href="./README.zh-CN.md">简体中文</a>
+  <a href="https://t.me/KettuAI">Telegram 群</a> ·
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>
@@ -42,48 +43,91 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.webp">
-    <img src="./assets/hero-light.webp" width="100%" alt="Kettu running Claude Code and Codex side by side: a syntax-highlighted file diff waiting for one-key approval on the left, and a structured multi-step question card on the right">
+    <img src="./assets/hero-light.webp" width="100%" alt="Kettu 并排运行 Claude Code 与 Codex：左侧展示语法高亮的文件修改 Diff 并等待一键审批，右侧展示结构化多步提问卡片">
   </picture>
 </p>
 
-<a id="install"></a>
+<a id="安装"></a>
 
-## Download & Install
+## 下载与安装
 
-Kettu is free and open source. Everything on your own computers and local network works **without an account**.
+### 一键部署本 Fork 全量无头 Daemon（推荐）
 
-| Platform          | Target & Requirements                                                                | Download                                                                                                                                                                                                                                        |
-| :---------------- | :----------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**         | Apple silicon & Intel · Signed and notarized `.dmg`                                  | [**Download for macOS**](https://www.kettu.sh/download/) · [GitHub Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                  |
-| **Windows**       | x64 & Arm64 · `setup.exe` _(unsigned preview: click **More info → Run anyway**)_     | [**Download for Windows**](https://www.kettu.sh/download/) · [GitHub Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                |
-| **Linux**         | x64 & Arm64 · `.AppImage` _(requires `libfuse2`, or `libfuse2t64` on Ubuntu 24.04+)_ | [**x64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
-| **iPhone & iPad** | Native SwiftUI app · Requires iOS 18+ and Kettu on a computer                        | [**Join Public Beta on TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                                                                                                     |
-| **Android**       | Native Kotlin app with in-app updates · Android 8.0+                                 | [**Download `Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/KettuAI/android/releases/latest)                                                                                 |
-| **HarmonyOS**     | Community-driven native ArkTS & ArkUI app · HarmonyOS NEXT (API 12+)                 | [**Source & Contribute (`KettuAI/harmonyos`)**](https://github.com/KettuAI/harmonyos)                                                                                                                                                           |
-| **Web**           | Any modern browser · Reach your computers from any network                           | [**Open `app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                                                 |
+如果你的 Linux / macOS 服务器或开发机已通过官方脚本安装过 Kettu Daemon，直接执行下面一行命令即可原子替换为本 Fork 的**全量无头 Daemon 包**（包含完整 10 个核心模块、`chunks/` 与 `quickjs.wasm`，自动校验 SHA-256、首次自动备份原版并完整保留本机 Node 与原生 `node-pty`）：
+
+```sh
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh | bash
+```
+
+> 如需配合手机端一键远程升级，使用本 Fork 配套的 [Android 增强版 (`gaoao-3/android`)](https://github.com/gaoao-3/android/releases/latest)，即可在 App 内直接检测 `gaoao-3/Kettu` 新版本并一键触发更新。回滚官方版本只需执行 `install-fork-daemon.sh --restore`。
 
 <details>
-<summary><b>Headless servers, Docker & self-hosted relay</b></summary>
+<summary><b>仅热补丁 <code>remote-host.cjs</code>（不重启活跃 Agent 会话 / Windows 支持）</b></summary>
 
 <br>
 
-**Daemon on a Linux or macOS dev machine** ([documentation](https://www.kettu.sh/docs/devices/daemon/)):
+如果只想为已安装的官方无头 Daemon 热补丁 Android 端到端加密 FCM 推送（兼容旧版 `fcm-daemon-latest` 通道，不中断运行中的会话）：
+
+```sh
+# Linux / macOS — 热补丁并安装后台监听（官方 Kettu 升级后自动重新打补丁）
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex
+```
+
+更多脚本参数与自建详情请参阅 [`tools/fcm-daemon/README.md`](./tools/fcm-daemon/README.md)。
+
+</details>
+
+### 本 Fork 增强特性（持续同步上游 `KettuAI/Kettu`）
+
+- **全量无头 Daemon 独立构建与发布**：基于 `vite.daemon.config.mts` 打包完整 `kettu-daemon-bundle.tar.gz`，随每次 `main` 发版产出版本化 Latest Release（`v0.1.42-fluidN`）、`latest.json`、`manifest.json` 与 `SHA256SUMS.txt`，方便持续定制任意 Daemon 核心功能而不局限于单文件补丁。
+- **Android 端到端加密 FCM 离线推送**：原生支持零知识端到端加密离线推送与跨设备 `withdraw` 自动撤回，与 [`gaoao-3/android`](https://github.com/gaoao-3/android) 配套使用。
+- **每日自动同步上游**：GitHub Actions 每日追踪 `KettuAI/Kettu:main`，自动维护 `upstream-main` 镜像分支并提交同步 PR（若遇冲突自动创建 Issue 提醒）。
+- **版本隔离零冲突**：Fork 版本号独立记录在 [`tools/fcm-daemon/fork-version.txt`](./tools/fcm-daemon/fork-version.txt)，构建时自动注入 Daemon 运行时版本而不改动 `package.json`，同步上游时不会产生版本冲突。
+
+### 官方全平台客户端与首次安装
+
+尚未安装基础环境时，先通过官方渠道安装桌面端或无头 Daemon，再叠加本 Fork 增强包。Kettu 开源免费，本机与局域网内的全部功能**无需注册账号**即可直接使用。
+
+| 平台              | 架构与环境要求                                                                        | 获取方式                                                                                                                                                                                                                                        |
+| :---------------- | :------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **无头 Daemon（本 Fork）** | Linux / macOS · 全量 Daemon 包（需先安装基础 Kettu 运行时）                           | [**最新版本 Releases**](https://github.com/gaoao-3/Kettu/releases/latest) · [`install-fork-daemon.sh`](https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh)                                                        |
+| **Android（本 Fork）** | 原生 Kotlin 应用，120Hz 动效调度、实况胶囊、FCM 离线推送与 Fork 更新通道              | [**直接下载 `Kettu.apk`**](https://github.com/gaoao-3/android/releases/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/gaoao-3/android/releases/latest)                                                                       |
+| **macOS（上游官方）** | Apple 芯片 & Intel · 已签名并通过 Apple 公证的 `.dmg`                                 | [**前往官网下载**](https://www.kettu.sh/zh-CN/download/) · [上游 Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                    |
+| **Windows（上游官方）** | x64 & Arm64 · `setup.exe` _（暂未签名，SmartScreen 提示时点「更多信息 → 仍要运行」）_ | [**前往官网下载**](https://www.kettu.sh/zh-CN/download/) · [上游 Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                                    |
+| **Linux（上游官方）** | x64 & Arm64 · `.AppImage` _（需 `libfuse2`，Ubuntu 24.04+ 为 `libfuse2t64`）_         | [**x64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [上游 Releases](https://github.com/KettuAI/Kettu/releases/latest) |
+| **iPhone & iPad** | 原生 SwiftUI 应用 · 需 iOS 18+，配合电脑端 Kettu 使用                                 | [**加入 TestFlight 公开测试**](https://testflight.apple.com/join/zsbFyAPQ) · [源码仓库](https://github.com/KettuAI/ios)                                                                                                                         |
+| **HarmonyOS**     | 社区共建纯血鸿蒙原生 ArkTS / ArkUI 应用 · 需 HarmonyOS NEXT（API 12+）                | [**源码与参与共建（`KettuAI/harmonyos`）**](https://github.com/KettuAI/harmonyos)                                                                                                                                                                 |
+| **Web 客户端**    | 任意现代浏览器 · 跨网络端到端加密连回你的电脑                                         | [**打开 `app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                                                 |
+
+<details>
+<summary><b>首次安装基础 Daemon、Docker 与开源自建中继部署</b></summary>
+
+<br>
+
+**Linux / macOS 服务器或无头开发机**（首次安装基础运行时，[查看文档](https://www.kettu.sh/zh-CN/docs/devices/daemon/)）：
 
 ```sh
 curl -fsSL https://kettu.sh/install | sh
+# 然后升级为本 Fork 全量 Daemon：
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh | bash
 ```
 
-_(You can also add any SSH machine directly from the desktop app under **Settings › Hosts** — Kettu sets itself up there automatically.)_
+_（你也可以直接在桌面端「设置 › 主机」中填入 SSH 地址，Kettu 会自动在远端完成部署并接入。）_
 
-**Docker** (`amd64` and `arm64`, keeping host identity in the `kettu` volume and projects in `/workspace`):
+**Docker 部署**（支持 `amd64` 与 `arm64`，主机配对身份保存在 `kettu` 卷，代码挂载于 `/workspace`）：
 
 ```sh
 docker run -d --name kettu -p 4567:4567 -v kettu:/home/node -v ~/code:/workspace ghcr.io/kettuai/kettu
-docker exec kettu kettu direct add <your-server-address>:4567
+docker exec kettu kettu direct add <服务器地址>:4567
 docker exec -it kettu kettu pair
 ```
 
-**Self-hosted relay** ([`KettuAI/relay`](https://github.com/KettuAI/relay) — run your own end-to-end encrypted relay and web client with no Kettu account):
+**私有化自建中继**（[`KettuAI/relay`](https://github.com/KettuAI/relay) —— 在你自己的服务器上运行端到端加密中继与网页版，无需 Kettu 账号）：
 
 ```sh
 curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example.com
@@ -91,71 +135,71 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 </details>
 
-## Highlights
+## 核心体验
 
-### Run Every Agent Side by Side, Under Your Control
+### 多 Agent 并排调度，一切尽在掌控
 
-- **Bring your own agents**: Drives 48 coding agents — Claude Code, Codex, OpenCode, Pi, Cline, DeepSeek, Google Antigravity, and more — using the CLIs, subscriptions, and credentials already on your machine.
-- **Parallel panes & Git worktrees**: Split a window into up to nine panes and isolate parallel sessions in dedicated Git worktrees that Kettu creates and cleans up. Sidebar indicators show at a glance which session is working, waiting for you, or finished.
-- **Seamless hand-offs & steering**: Hand a conversation to another agent between turns with full context carried over, fork from any reply even mid-run, queue follow-ups, or steer a running turn.
-- **Transparent approvals**: Inspect syntax-highlighted file diffs and flagged risky commands before anything runs. Answer multi-step agent questions in structured option cards and track live step plans in the top bar.
+- **直接复用你本机的 Agent**：原生接入 Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek、Google Antigravity 等 48 款编码 Agent，沿用你已有的安装、订阅账号与配置；暂不使用的 Agent 可随时关闭而不丢失历史会话。
+- **最多九分屏与 Git Worktree 隔离**：多个会话并行推进，Kettu 可自动为各会话创建和清理独立 Git Worktree，避免改动互相冲突；侧边栏实时标出哪个会话正在运行、哪个在等你拍板、哪个已经完成。
+- **跨 Agent 无缝交接与中途引导**：两轮对话之间可将上下文完整移交另一个 Agent（例如让 Claude Code 编写实现，再交给 Codex 做审查），支持从任意回复分叉（Fork）、运行中消息排队或即时插话。
+- **清晰透明的审批与提问卡片**：修改文件前先看语法高亮 Diff，高风险命令明确标注，按一个键即可允许或拒绝；Agent 的多项提问收纳在同一张结构化选项卡片中逐步作答，执行计划常驻顶栏实时更新。
 
-### A Complete Workbench Right Beside the Session
+### 就在会话旁的一体化研发工作台
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
-    <img src="./assets/workbench-light.webp" width="100%" alt="A Kettu session alongside the unified single-row side panel showing an artifact tab, project files, git diffs, and status">
+    <img src="./assets/workbench-light.webp" width="100%" alt="Kettu 会话旁侧的统一单行胶囊标签栏，集中打开 Artifact 页面、项目文件树、代码 Diff 与 Git 状态">
   </picture>
 </p>
 
-- **Unified side panel**: Files, diffs, Git status, per-session terminals, the session board, side chat, and artifacts live in one clean row of tabs right next to the thread.
-- **Interactive artifacts & publishing**: Preview pages, documents, slide decks, and canvases as agents build them. Annotate elements for the agent, edit directly, export to Word or PowerPoint, or publish to `kettu.page` (private, access-code protected, or public).
-- **Code, PDF & Office previews**: Browse and edit project files in tabs with built-in previews for PDFs, Word documents, and Excel spreadsheets, plus live GitHub PR and issue status badges inside replies.
-- **Browser, mobile simulators & computer use**: Let agents drive a built-in browser or interact with iOS simulators, Android emulators, physical phones, and desktop apps — and take over control yourself at any moment.
+- **统一单行侧边面板**：文件树、代码 Diff、Git 分支与检查、每会话独立终端、后台任务面板（Board）、旁路问答（Side Chat）与 Artifacts 全部收纳在会话右侧的一排清爽标签页里，即点即开。
+- **Artifacts 预览、批注与发布**：Agent 生成的网页、文档、幻灯片与画布直接在会话旁实时渲染。你可以圈选元素留言给 Agent、直接动手编辑、导出为 Word 或 PowerPoint，或一键发布到 `kettu.page`（支持仅自己可见、访问码保护或公开访问）。
+- **代码、PDF 与 Office 原生预览**：多标签页阅读和编辑项目源码，直接预览 PDF、Word 与 Excel 文件；对话回复中的 GitHub PR 与 Issue 链接会实时同步最新状态。
+- **内置浏览器、移动设备联调与电脑操控**：Agent 可驱动内置浏览器打开本地服务测试截图，也可直接操控同屏展示的 iOS 模拟器、Android 模拟器、手机真机乃至桌面应用（Computer Use），而你随时可以一键接管。
 
-### Multi-Agent Workflows, Universal Plugins & Usage Insights
+### 多阶段可视化工作流、跨 Agent 插件市场与额度洞察
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workflows-dark.webp">
-    <img src="./assets/workflows-light.webp" width="100%" alt="A visual multi-agent workflow flowchart orchestrating Research, Design, Plan, Build, Code review on Codex, and Ship">
+    <img src="./assets/workflows-light.webp" width="100%" alt="Kettu 可视化工作流流程图：按调研、设计、计划、开发、Codex 交叉代码审查与发布自动推进任务">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/marketplace-dark.webp">
-    <img src="./assets/marketplace-light.webp" width="100%" alt="The Kettu Marketplace showing official sandboxed plugins for Linear, Feishu/Lark, ntfy, and Sentry alongside skills, MCP servers, and workflows">
+    <img src="./assets/marketplace-light.webp" width="100%" alt="Kettu Marketplace 插件市场：展示带真实图标的 Linear、飞书/Lark、ntfy、Sentry 官方沙箱插件及 Skills、MCP 服务器与工作流">
   </picture>
 </p>
 
-- **Visual multi-agent workflows**: Run complex tasks through multi-stage flowcharts — such as research, design, implementation on Claude Code, and cross-review on Codex — pausing automatically at human review gates, with a unified **Overview** for every active task.
-- **Install once, use across every agent**: The built-in **Marketplace** brings together sandboxed Kettu plugins (Linear, Feishu / Lark, Sentry, ntfy, and more), skills, workflows, and one-click OAuth MCP servers — shared across all your agents from one place.
-- **Routines & plan-limit rings**: Schedule recurring agent runs as **Routines**, and monitor token usage, daily costs, and real-time subscription rate-limit windows across every account on the **Usage** grid.
+- **Workflows 多 Agent 流水线**：按可视化流程图一步步推进调研、设计、计划、开发与异构 Agent 交叉代码审查，在需要人工把关的节点自动停下等你审阅，并在 **总览（Overview）** 页集中掌控全部任务进度。
+- **装一次、所有 Agent 通用的插件体系**：内置 **Marketplace** 汇集运行在独立 WebAssembly 沙箱中的 Kettu 插件（如 Linear、飞书 / Lark 通知、Sentry、ntfy 等）、Skills、工作流以及一键 OAuth 授权连接的 MCP 服务器——安装一次，即可赋能你使用的全部 Agent。
+- **Routines 定时运行与套餐额度圆环**：按时间表自动运行巡检或日报任务；在 **用量（Usage）** 页以紧凑网格与同心圆环实时查看各账号的 5 小时 / 周套餐余量、Token 消耗与费用趋势。
 
-### Everywhere You Go — End-to-End Encrypted
+### 离开电脑也能随时接力，全程端到端加密
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mobile-dark.webp">
-    <img src="./assets/mobile-light.webp" width="100%" alt="Kettu running natively on iOS and Android: multi-computer session inbox, inline code diff approval, and structured agent questions on mobile">
+    <img src="./assets/mobile-light.webp" width="100%" alt="原生运行在 iOS 与 Android 上的 Kettu：多电脑聚合会话收件箱、会话内代码 Diff 审批与移动端提问卡片">
   </picture>
 </p>
 
-- **Native iOS & Android apps**: Keep every computer's sessions in your pocket with needs-you requests surfaced first. Approve edits, answer questions, inspect artifacts, or start new tasks from anywhere — including lock-screen notifications.
-- **Any browser, local network, or SSH**: Connect from [`app.kettu.sh`](https://app.kettu.sh) with zero port forwarding or VPN, pair directly over Wi-Fi / Tailscale / SSH with a QR code and no account, or link another desktop Kettu instance.
-- **Self-hostable relay**: Need strict compliance or full infrastructure ownership? Deploy [`kettu-relay`](https://github.com/KettuAI/relay) — a single Go binary or Docker container that also serves the web client — on your own server in one command.
-- **Local-first privacy**: Your code, sessions, and agent credentials stay on your own machines. Kettu collects no telemetry on your conversations or usage, and every remote connection is end-to-end encrypted so relays only forward ciphertext they cannot read. _(Download counts record version, OS, region, and IP; switch **Settings › About › Download source** to **GitHub only** to opt out.)_
+- **原生 iOS 与原生 Android 应用**：将名下所有电脑与开发机的会话装进口袋，待你处理的请求自动置顶；支持锁屏通知提醒，随时随地审批命令、回答问题、查阅 Artifacts 或发起新任务。
+- **任意浏览器、局域网直连或 SSH**：打开 [`app.kettu.sh`](https://app.kettu.sh) 无需公网端口或 VPN 即可连回电脑；也支持在同一局域网 / Tailscale / SSH 转发下免账号扫码直连，或在多台电脑的 Kettu 之间互连。
+- **支持私有化自建中继**：团队有内网合规要求或希望完全自主可控？只需一条命令即可在自有服务器上部署开源的 [`kettu-relay`](https://github.com/KettuAI/relay)（单个 Go 程序或 Docker 镜像，同时托管网页版客户端）。
+- **本地优先与隐私保护**：会话、代码、文件与 Agent 凭据始终留在你自己的电脑上，Kettu 不收集任何对话内容或使用行为；所有远程连接均采用端到端加密，无论官方还是自建中继都只转发无法解密的密文。
 
-<a id="agents"></a>
+<a id="支持的-agent"></a>
 
-## Supported Agents
+## 支持的 Agent
 
-Kettu integrates deeply with Claude Code, Codex, OpenCode, Pi, Cline, and DeepSeek Harness through their native SDKs and servers, and supports 42 additional harnesses over the Agent Client Protocol (ACP).
+Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Codex、OpenCode、Pi、Cline 与 DeepSeek Harness，并通过 Agent Client Protocol (ACP) 完整支持其余 42 款编码 Agent。
 
 <details>
-<summary><b>View all 48 supported agents</b></summary>
+<summary><b>查看全部 48 款支持的 Agent</b></summary>
 
 <br>
 
@@ -176,74 +220,27 @@ Kettu integrates deeply with Claude Code, Codex, OpenCode, Pi, Cline, and DeepSe
 
 </details>
 
-Missing an agent you use? [Request it in an issue](https://github.com/KettuAI/Kettu/issues/new/choose).
+## 开源生态
 
-## Open-Source Ecosystem
+| 仓库                                                          | 说明                                                                    |
+| :------------------------------------------------------------ | :---------------------------------------------------------------------- |
+| [**gaoao-3/Kettu**](https://github.com/gaoao-3/Kettu)         | 本仓库 —— 同步上游的无头 Daemon 社区增强 Fork（全量 Daemon 包 + E2EE FCM） |
+| [**gaoao-3/android**](https://github.com/gaoao-3/android)     | 配套 Android 增强版客户端（120Hz 动效调度 + 实况胶囊 + FCM 离线推送）   |
+| [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | 上游官方仓库：桌面工作台（macOS、Windows、Linux）、无头 Daemon 与 Web 端 |
+| [**KettuAI/ios**](https://github.com/KettuAI/ios)             | 原生 SwiftUI iPhone & iPad 应用（iOS 18+）                              |
+| [**KettuAI/android**](https://github.com/KettuAI/android)     | 上游原生 Kotlin & Jetpack Compose Android 应用（Android 8.0+）          |
+| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | 社区共建纯血鸿蒙原生 ArkTS & ArkUI 应用（HarmonyOS NEXT）               |
+| [**KettuAI/relay**](https://github.com/KettuAI/relay)         | 轻量级 Go 自建中继服务（`kettu-relay`），用于端到端加密远程连接         |
+| [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | 发布于 Kettu Marketplace（`@kettu-labs`）的官方沙箱插件源码             |
+| [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | 发布于 Kettu Marketplace 的官方多 Agent 工作流模板                      |
+| [**KettuAI/themes**](https://github.com/KettuAI/themes)       | 官方与社区配色主题库                                                    |
 
-| Repository                                                    | Description                                                                                    |
-| :------------------------------------------------------------ | :--------------------------------------------------------------------------------------------- |
-| [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | Desktop workbench (macOS, Windows, Linux), headless daemon, and web client                     |
-| [**KettuAI/ios**](https://github.com/KettuAI/ios)             | Native SwiftUI app for iPhone and iPad (iOS 18+)                                               |
-| [**KettuAI/android**](https://github.com/KettuAI/android)     | Native Kotlin & Jetpack Compose app for Android (Android 8.0+)                                 |
-| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | Community-driven native ArkTS & ArkUI app for HarmonyOS NEXT (API 12+)                         |
-| [**KettuAI/relay**](https://github.com/KettuAI/relay)         | Lightweight Go self-hosted relay server (`kettu-relay`) for end-to-end encrypted remote access |
-| [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | Official sandboxed plugins published to the Kettu Marketplace (`@kettu-labs`)                  |
-| [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | Official multi-agent workflow definitions for the Kettu Marketplace                            |
-| [**KettuAI/themes**](https://github.com/KettuAI/themes)       | Community and official color themes catalog                                                    |
+## 上游致谢与问题反馈
 
-## Contributors
+- **上游项目与原贡献者**：本仓库基于 [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu) 进行二次开发与持续同步，完整保留上游协议与贡献者署名。
+- **Fork 问题反馈**：与本 Fork 全量 Daemon 包或 FCM 推送相关的问题，请在本仓库提交 [Issue](https://github.com/gaoao-3/Kettu/issues/new)；上游原版通用问题可前往 [KettuAI/Kettu Issues](https://github.com/KettuAI/Kettu/issues/new/choose)。
+- **源码构建与安全报告**：从源码构建请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)，安全漏洞请按 [SECURITY.md](./SECURITY.md) 私密上报。
 
-<!-- contributors:start -->
+## 许可证
 
-Thank you to everyone helping shape Kettu — whether through merged pull requests or through accepted bug reports, ideas, and feedback.
-
-<p>
-  <a href="https://github.com/Amigoer" title="@Amigoer"><img src="https://avatars.githubusercontent.com/u/266790742?v=4&amp;s=96" width="48" height="48" alt="@Amigoer"></a>
-  <a href="https://github.com/xiaolfeng" title="@xiaolfeng"><img src="https://avatars.githubusercontent.com/u/49605873?v=4&amp;s=96" width="48" height="48" alt="@xiaolfeng"></a>
-  <a href="https://github.com/Yezh1i" title="@Yezh1i"><img src="https://avatars.githubusercontent.com/u/69754879?v=4&amp;s=96" width="48" height="48" alt="@Yezh1i"></a>
-  <a href="https://github.com/akatsukiro" title="@akatsukiro"><img src="https://avatars.githubusercontent.com/u/69096852?v=4&amp;s=96" width="48" height="48" alt="@akatsukiro"></a>
-  <a href="https://github.com/isyuah" title="@isyuah"><img src="https://avatars.githubusercontent.com/u/75621475?v=4&amp;s=96" width="48" height="48" alt="@isyuah"></a>
-  <a href="https://github.com/kinhangliew-debug" title="@kinhangliew-debug"><img src="https://avatars.githubusercontent.com/u/278300695?v=4&amp;s=96" width="48" height="48" alt="@kinhangliew-debug"></a>
-  <a href="https://github.com/NKUlpj" title="@NKUlpj"><img src="https://avatars.githubusercontent.com/u/33405631?v=4&amp;s=96" width="48" height="48" alt="@NKUlpj"></a>
-  <a href="https://github.com/Ne1ther" title="@Ne1ther"><img src="https://avatars.githubusercontent.com/u/62560461?v=4&amp;s=96" width="48" height="48" alt="@Ne1ther"></a>
-  <a href="https://github.com/jintongxu" title="@jintongxu"><img src="https://avatars.githubusercontent.com/u/103946808?v=4&amp;s=96" width="48" height="48" alt="@jintongxu"></a>
-  <a href="https://github.com/javalover123" title="@javalover123"><img src="https://avatars.githubusercontent.com/u/9191388?v=4&amp;s=96" width="48" height="48" alt="@javalover123"></a>
-  <a href="https://github.com/jkoe86710" title="@jkoe86710"><img src="https://avatars.githubusercontent.com/u/64240991?v=4&amp;s=96" width="48" height="48" alt="@jkoe86710"></a>
-  <a href="https://github.com/maysilence" title="@maysilence"><img src="https://avatars.githubusercontent.com/u/16949593?v=4&amp;s=96" width="48" height="48" alt="@maysilence"></a>
-  <a href="https://github.com/liuchaowei666" title="@liuchaowei666"><img src="https://avatars.githubusercontent.com/u/50174024?v=4&amp;s=96" width="48" height="48" alt="@liuchaowei666"></a>
-  <a href="https://github.com/AlkaidSTART" title="@AlkaidSTART"><img src="https://avatars.githubusercontent.com/u/187945480?v=4&amp;s=96" width="48" height="48" alt="@AlkaidSTART"></a>
-  <a href="https://github.com/Ariember" title="@Ariember"><img src="https://avatars.githubusercontent.com/u/353203063?v=4&amp;s=96" width="48" height="48" alt="@Ariember"></a>
-  <a href="https://github.com/Elijah-s" title="@Elijah-s"><img src="https://avatars.githubusercontent.com/u/37809294?v=4&amp;s=96" width="48" height="48" alt="@Elijah-s"></a>
-  <a href="https://github.com/ShaoClean" title="@ShaoClean"><img src="https://avatars.githubusercontent.com/u/98806795?v=4&amp;s=96" width="48" height="48" alt="@ShaoClean"></a>
-  <a href="https://github.com/songxff" title="@songxff"><img src="https://avatars.githubusercontent.com/u/45144833?v=4&amp;s=96" width="48" height="48" alt="@songxff"></a>
-  <a href="https://github.com/kcyu1010" title="@kcyu1010"><img src="https://avatars.githubusercontent.com/u/61038643?v=4&amp;s=96" width="48" height="48" alt="@kcyu1010"></a>
-  <a href="https://github.com/Kongbai333" title="@Kongbai333"><img src="https://avatars.githubusercontent.com/u/37366340?v=4&amp;s=96" width="48" height="48" alt="@Kongbai333"></a>
-  <a href="https://github.com/KubaZzZo" title="@KubaZzZo"><img src="https://avatars.githubusercontent.com/u/166571178?v=4&amp;s=96" width="48" height="48" alt="@KubaZzZo"></a>
-  <a href="https://github.com/Leochens" title="@Leochens"><img src="https://avatars.githubusercontent.com/u/30434852?v=4&amp;s=96" width="48" height="48" alt="@Leochens"></a>
-  <a href="https://github.com/RainGoal" title="@RainGoal"><img src="https://avatars.githubusercontent.com/u/60003677?v=4&amp;s=96" width="48" height="48" alt="@RainGoal"></a>
-  <a href="https://github.com/sunCloud998" title="@sunCloud998"><img src="https://avatars.githubusercontent.com/u/9360490?v=4&amp;s=96" width="48" height="48" alt="@sunCloud998"></a>
-  <a href="https://github.com/kinhangliew" title="@kinhangliew"><img src="https://avatars.githubusercontent.com/u/51354130?v=4&amp;s=96" width="48" height="48" alt="@kinhangliew"></a>
-  <a href="https://github.com/FESSXX" title="@FESSXX"><img src="https://avatars.githubusercontent.com/u/61973690?v=4&amp;s=96" width="48" height="48" alt="@FESSXX"></a>
-  <a href="https://github.com/w-bytes" title="@w-bytes"><img src="https://avatars.githubusercontent.com/u/85439665?v=4&amp;s=96" width="48" height="48" alt="@w-bytes"></a>
-  <a href="https://github.com/xhbs" title="@xhbs"><img src="https://avatars.githubusercontent.com/u/46599615?v=4&amp;s=96" width="48" height="48" alt="@xhbs"></a>
-  <a href="https://github.com/xing-skyline" title="@xing-skyline"><img src="https://avatars.githubusercontent.com/u/38876141?v=4&amp;s=96" width="48" height="48" alt="@xing-skyline"></a>
-</p>
-
-<!-- contributors:end -->
-
-## Community & Contributing
-
-- **Issues & feedback**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose) in any language, or use **Help › Report a Problem…** inside the app.
-- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
-- **Development & security**: See [CONTRIBUTING.md](./CONTRIBUTING.md) to build from source, and [SECURITY.md](./SECURITY.md) to report vulnerabilities privately.
-
-## Support & Sponsors
-
-Kettu’s desktop app, mobile apps, and self-hosted relay are free and open source. If Kettu helps your daily workflow, you can support ongoing development and official relay infrastructure:
-
-- **Voluntary tip (WeChat Reward)**: Visit [kettu.sh/sponsor](https://www.kettu.sh/sponsor/) for the reward QR code, thank-you perks, and the supporter wall.
-- **Relay nodes & corporate sponsorship**: Reach out at [hello@kettu.sh](mailto:hello@kettu.sh).
-
-## License
-
-[AGPL-3.0](./LICENSE) (with the affectUI exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)). The plugin API types and examples in [`packages/plugin-api`](./packages/plugin-api) are licensed under [MIT](./packages/plugin-api/LICENSE).
+沿用上游 [AGPL-3.0](./LICENSE) 开源许可（含 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION) 中的 affectUI 附加授权说明）。[`packages/plugin-api`](./packages/plugin-api) 下的插件类型定义与示例采用 [MIT 许可证](./packages/plugin-api/LICENSE)。

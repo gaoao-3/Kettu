@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   image:
+    if: github.repository == 'KettuAI/Kettu'
     name: Image
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     permissions:
