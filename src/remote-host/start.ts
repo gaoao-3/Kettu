@@ -26,7 +26,7 @@ import { isAccountId } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
 import { parseSshAddress, parseSshManageAction, type SshManageResult } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
-import { PUSH_URL } from '@shared/remote/push'
+import { FCM_PUSH_URL_ENV, PUSH_URL, fcmPushUrlFrom } from '@shared/remote/push'
 import {
   parsePairGroup,
   parseReverseHost,
@@ -215,6 +215,7 @@ export function startRemoteHost(
   // The push gateway, what waits for the user now and whether they are at the desktop app, which
   // a server starting later begins with.
   let pushUrl = PUSH_URL
+  const fcmPushUrl = fcmPushUrlFrom(process.env[FCM_PUSH_URL_ENV])
   let waiting: Record<string, string[]> = {}
   let liveActivity: HostActivitySnapshot | null = null
   let present: boolean | null = null
@@ -398,6 +399,7 @@ export function startRemoteHost(
             key: relayKey,
             hostId: relayId,
             url: pushUrl,
+            ...(fcmPushUrl ? { fcmUrl: fcmPushUrl } : {}),
             hostName: () => server.options.host.name,
             token: () => relayToken,
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),

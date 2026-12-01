@@ -35,7 +35,10 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
-async function setup(fetchImpl: typeof fetch) {
+async function setup(
+  fetchImpl: typeof fetch,
+  overrides: { fcmUrl?: string | null; token?: () => string | null } = {},
+) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-'))
   dirs.push(dir)
   const devices = await DeviceStore.load(dir, () => {})
@@ -54,8 +57,9 @@ async function setup(fetchImpl: typeof fetch) {
     key: hostKey,
     hostId,
     url: 'https://push.example.test',
+    ...(overrides.fcmUrl !== undefined ? { fcmUrl: overrides.fcmUrl } : {}),
     hostName: () => 'Studio',
-    token: () => 'access-token',
+    token: overrides.token ?? (() => 'access-token'),
     showing: () => false,
     foreground: () => false,
     tell: () => {},
@@ -291,6 +295,110 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
       update: NEW_UPDATE_TOKEN,
       version: LIVE_ACTIVITY_V2,
     })
+    env.notifications.stop()
+  })
+})
+
+describe('DeviceNotifications Android FCM delivery', () => {
+  const FCM_TOKEN = 'fcm-device-token:APA91bTestTokenValue_0123456789'
+
+  it('delivers sealed alert and withdraw pushes via a dedicated self-hosted FCM gateway without an account token', async () => {
+    const requests: { url: string; auth: string | null; body: string }[] = []
+    const env = await setup(
+      async (input, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push({
+          url: String(input),
+          auth: headers.get('authorization'),
+          body: String(init?.body ?? ''),
+        })
+        return Response.json({ ok: true }, { status: 200 })
+      },
+      {
+        fcmUrl: 'https://fcm-gateway.example.test:8787',
+        token: () => null,
+      },
+    )
+
+    const updated = await env.notifications.update(env.paired.id, {
+      target: { fcm: { token: FCM_TOKEN } },
+      choices: { onlyAway: false },
+    })
+    expect(updated).not.toBeNull()
+    expect(updated).not.toBe('invalid')
+    if (updated && updated !== 'invalid') {
+      expect(updated.target.apns).toBe(false)
+      expect(updated.target.fcm).toBe(true)
+    }
+
+    env.notifications.setWaiting({ 'sess-fcm-1': ['req-1'] })
+    env.notifications.attention({
+      kind: 'permission',
+      sessionId: 'sess-fcm-1',
+      requestId: 'req-1',
+      title: 'Run tests',
+      body: 'Claude Code wants to run vitest',
+      inFront: false,
+      devices: [],
+    })
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0].url).toBe('https://fcm-gateway.example.test:8787/v1/push')
+    expect(requests[0].auth).toBeNull()
+    const first = await decodeActivity(requests[0].body, env.deviceKey)
+    expect(first.parsed).toMatchObject({
+      platform: 'fcm',
+      token: FCM_TOKEN,
+      push: { type: 'alert' },
+    })
+    expect(first.content).toMatchObject({
+      kind: 'permission',
+      sessionId: 'sess-fcm-1',
+      requestId: 'req-1',
+    })
+
+    // Answering/clearing the waiting request withdraws the notification over a silent background push.
+    env.notifications.setWaiting({})
+    await expect.poll(() => requests.length).toBe(2)
+    const second = await decodeActivity(requests[1].body, env.deviceKey)
+    expect(second.parsed).toMatchObject({
+      platform: 'fcm',
+      token: FCM_TOKEN,
+      push: { type: 'background' },
+    })
+    expect(second.content).toMatchObject({
+      kind: 'withdraw',
+      sessionId: 'sess-fcm-1',
+    })
+    env.notifications.stop()
+  })
+
+  it('falls back to the primary push gateway with Bearer auth when no dedicated fcmUrl is set, and drops stale tokens on 410', async () => {
+    const requests: { url: string; auth: string | null }[] = []
+    const env = await setup(async (input, init) => {
+      const headers = new Headers(init?.headers)
+      requests.push({ url: String(input), auth: headers.get('authorization') })
+      return Response.json({ error: 'unregistered' }, { status: 410 })
+    })
+
+    await env.notifications.update(env.paired.id, {
+      target: { fcm: { token: FCM_TOKEN } },
+      choices: { onlyAway: false },
+    })
+
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-fcm-2',
+      title: 'Done',
+      body: 'Reply finished',
+      inFront: false,
+      devices: [],
+    })
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0]).toEqual({
+      url: 'https://push.example.test/v1/push',
+      auth: 'Bearer access-token',
+    })
+    await expect.poll(() => env.devices.push(env.paired.id)?.target).toBeNull()
     env.notifications.stop()
   })
 })

@@ -48,6 +48,8 @@ export interface DeviceNotificationsOptions {
   hostId: string
   /** The push gateway's origin. */
   url: string
+  /** Optional dedicated self-hosted FCM push gateway origin for Android devices. */
+  fcmUrl?: string | null
   hostName(): string
   token(): string | null
   /** Whether the device shows the session in front now. */
@@ -364,6 +366,7 @@ export class DeviceNotifications {
     this.publicKey = encodeSealed(options.key.publicKey)
     this.sender = new PushSender({
       url: options.url,
+      ...(options.fcmUrl !== undefined ? { fcmUrl: options.fcmUrl } : {}),
       key: options.key,
       hostId: options.hostId,
       hostName: options.hostName,
@@ -437,7 +440,8 @@ export class DeviceNotifications {
     return {
       choices: push?.choices ?? DEFAULT_CHOICES,
       target: {
-        apns: Boolean(target),
+        apns: Boolean(target?.apns),
+        ...(target?.fcm ? { fcm: true } : {}),
         activityStart: Boolean(target?.activity?.start),
         activityUpdate: Boolean(target?.activity?.update),
         ...(target?.activity?.version === undefined
@@ -464,7 +468,12 @@ export class DeviceNotifications {
     const { devices } = this.options
     const before = devices.push(deviceId)
     const target = update.target === undefined ? (before?.target ?? null) : update.target
-    for (const token of [target?.apns.token, target?.activity?.start, target?.activity?.update]) {
+    for (const token of [
+      target?.apns?.token,
+      target?.activity?.start,
+      target?.activity?.update,
+      target?.fcm?.token,
+    ]) {
       if (token) addLogSecret(token)
     }
     let web = before?.web
@@ -606,17 +615,31 @@ export class DeviceNotifications {
     const push = devices.push(deviceId)
     if (!push?.target) return
     // Ignore stale 410s from an older token that has already been replaced.
-    if (token === 'device' && tokenValue && push.target.apns.token !== tokenValue) return
+    if (token === 'fcm') {
+      if (tokenValue && push.target.fcm?.token !== tokenValue) return
+      const nextTarget = push.target.apns
+        ? {
+            apns: push.target.apns,
+            ...(push.target.activity ? { activity: push.target.activity } : {}),
+          }
+        : null
+      await devices.setPush(deviceId, { ...push, target: nextTarget })
+      this.notifier.deviceChanged()
+      return
+    }
+    if (token === 'device' && tokenValue && push.target.apns?.token !== tokenValue) return
     if (token === 'activity-start' && tokenValue && push.target.activity?.start !== tokenValue) {
       return
     }
     if (token === 'activity-update' && tokenValue && push.target.activity?.update !== tokenValue) {
       return
     }
-    // A dead device token ends every push to it; a dead activity token only that activity's.
+    // A dead APNs device token ends APNs/activity pushes (preserving FCM if present); a dead activity token only that activity's.
     const target =
       token === 'device'
-        ? null
+        ? push.target.fcm
+          ? { fcm: push.target.fcm }
+          : null
         : withoutEmptyActivity({
             ...push.target,
             activity: {
@@ -647,10 +670,14 @@ function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): Device
   const update = target.activity?.update
   const version = target.activity?.version
   const key = target.activity?.key
-  const { apns } = target
-  if (!start && !update && version === undefined && key === undefined) return { apns }
+  const base = {
+    ...(target.apns ? { apns: target.apns } : {}),
+    ...(target.fcm ? { fcm: target.fcm } : {}),
+  }
+  if (!target.apns && !target.fcm) return null
+  if (!start && !update && version === undefined && key === undefined) return base
   return {
-    apns,
+    ...base,
     activity: {
       ...(start ? { start } : {}),
       ...(update ? { update } : {}),

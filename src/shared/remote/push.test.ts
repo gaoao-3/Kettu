@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { currentPrimitives } from './primitives'
 import {
   DEFAULT_CHOICES,
+  DEFAULT_FCM_PUSH_URL,
   LIVE_ACTIVITY_V1,
   LIVE_ACTIVITY_V2,
   encodeSealed,
+  fcmPushUrlFrom,
   openPush,
   parseChoices,
   parseDevicePush,
@@ -295,5 +297,71 @@ describe("a device's notifications", () => {
     for (const bad of ['', 'not-32-bytes', `${key}=`, 123, null]) {
       expect(parsePushTarget({ apns, activity: { key: bad } })).toBeNull()
     }
+  })
+
+  it('parses Android FCM targets, FCM push requests, optional gateway URLs, and header signing without Bearer token', async () => {
+    const fcmToken = 'fcm-token-123456:APA91bExample_Token-Value'
+    expect(parsePushTarget({ fcm: { token: fcmToken } })).toEqual({ fcm: { token: fcmToken } })
+    expect(parsePushTarget({ fcm: { token: '' } })).toBeNull()
+    expect(parsePushTarget({ fcm: { token: 'bad token with spaces' } })).toBeNull()
+    expect(parsePushTarget({})).toBeNull()
+
+    const alertReq = parsePushRequest(
+      JSON.stringify({
+        time: 1_762_560_000_000,
+        platform: 'fcm',
+        token: fcmToken,
+        push: { type: 'alert', sealed: 'abc', collapse: 'tag1', ttl: 300 },
+      }),
+    )
+    expect(alertReq).toEqual({
+      time: 1_762_560_000_000,
+      platform: 'fcm',
+      token: fcmToken,
+      push: { type: 'alert', sealed: 'abc', collapse: 'tag1', ttl: 300 },
+    })
+    expect(
+      parsePushRequest(
+        JSON.stringify({
+          time: 1_762_560_000_000,
+          platform: 'fcm',
+          token: fcmToken,
+          push: { type: 'background', sealed: 'abc' },
+        }),
+      ),
+    ).toEqual({
+      time: 1_762_560_000_000,
+      platform: 'fcm',
+      token: fcmToken,
+      push: { type: 'background', sealed: 'abc' },
+    })
+    // Live Activity payloads are APNs-only.
+    expect(
+      parsePushRequest(
+        JSON.stringify({
+          time: 1_762_560_000_000,
+          platform: 'fcm',
+          token: fcmToken,
+          push: { type: 'liveactivity', event: 'end', sealed: 'abc' },
+        }),
+      ),
+    ).toBeNull()
+
+    expect(fcmPushUrlFrom(undefined)).toBe(DEFAULT_FCM_PUSH_URL)
+    expect(fcmPushUrlFrom('off')).toBeNull()
+    expect(fcmPushUrlFrom('https://push.example.test:8787/')).toBe('https://push.example.test:8787')
+    expect(fcmPushUrlFrom('not-a-url')).toBeNull()
+
+    const { host } = await keys()
+    const headers = await pushRequestHeaders(
+      host,
+      'https://push.example.test',
+      vectors.keys.hostId,
+      '{}',
+      null,
+    )
+    expect(headers.Authorization).toBeUndefined()
+    expect(headers['Kettu-Host-Key']).toBe(vectors.keys.hostPublicKey)
+    expect(headers['Kettu-Signature']).toBeTruthy()
   })
 })

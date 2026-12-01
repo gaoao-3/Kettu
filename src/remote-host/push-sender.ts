@@ -103,12 +103,14 @@ export function activityStaleSeconds(
   }
 }
 
-/** Which of a device's tokens a push went to, which Apple may say is gone. */
-export type PushTokenKind = 'device' | 'activity-start' | 'activity-update'
+/** Which of a device's tokens a push went to, which APNs or FCM may say is gone. */
+export type PushTokenKind = 'device' | 'activity-start' | 'activity-update' | 'fcm'
 
 export interface PushSenderOptions {
   /** The gateway's origin. */
   url: string
+  /** Optional dedicated self-hosted FCM push gateway origin for Android devices. */
+  fcmUrl?: string | null
   key: RelayKey
   /** The host's id, derived from `key`. */
   hostId: string
@@ -137,7 +139,18 @@ interface Entry {
    * starts/updates.
    */
   key: string
-  token: { kind: PushTokenKind; token: string; environment: ApnsEnvironment }
+  token:
+    | {
+        transport: 'apns'
+        kind: 'device' | 'activity-start' | 'activity-update'
+        token: string
+        environment: ApnsEnvironment
+      }
+    | {
+        transport: 'fcm'
+        kind: 'fcm'
+        token: string
+      }
   /** Enqueue timestamp in ms, kept as the sealed content's `at` and latency baseline. */
   queuedAt: number
   cancelled: boolean
@@ -233,7 +246,8 @@ export class PushSender {
       notifyStartNotSent()
       return
     }
-    if (!this.options.token()) {
+    const usesDedicatedFcm = token.transport === 'fcm' && Boolean(this.options.fcmUrl)
+    if (!usesDedicatedFcm && !this.options.token()) {
       if (!this.signedOutLogged) {
         this.options.log(
           'info',
@@ -244,7 +258,7 @@ export class PushSender {
       notifyStartNotSent()
       return
     }
-    this.signedOutLogged = false
+    if (!usesDedicatedFcm) this.signedOutLogged = false
     let key: string
     if (job.type === 'activity') {
       if (job.action === 'end') {
@@ -419,7 +433,13 @@ export class PushSender {
   ): Promise<Failure | null> {
     const device = this.options.device(deviceId)
     const accessToken = this.options.token()
-    if (!device || !accessToken || isUnsupportedRichActivity(entry.job, device.push)) {
+    const isFcm = entry.token.transport === 'fcm'
+    const dedicatedFcmUrl = isFcm ? (this.options.fcmUrl ?? null) : null
+    if (
+      !device ||
+      (!dedicatedFcmUrl && !accessToken) ||
+      isUnsupportedRichActivity(entry.job, device.push)
+    ) {
       return { retry: false }
     }
     const devicePublicKey = publicKeyBytes(device.publicKey)
@@ -431,17 +451,26 @@ export class PushSender {
       return { retry: false }
     }
     const { url, key, hostId } = this.options
-    const body = JSON.stringify({
-      time: this.now(),
-      token: entry.token.token,
-      environment: entry.token.environment,
-      push,
-    })
-    const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
+    const targetOrigin = dedicatedFcmUrl ?? url
+    const body =
+      entry.token.transport === 'fcm'
+        ? JSON.stringify({
+            time: this.now(),
+            platform: 'fcm',
+            token: entry.token.token,
+            push,
+          })
+        : JSON.stringify({
+            time: this.now(),
+            token: entry.token.token,
+            environment: entry.token.environment,
+            push,
+          })
+    const headers = await pushRequestHeaders(key, targetOrigin, hostId, body, accessToken)
     if (entry.cancelled || this.stopped) return { retry: false }
     const sentAt = this.now()
     entry.uncertainDelivery = true
-    const response = await this.fetch(`${url}${PUSH_PATH}`, {
+    const response = await this.fetch(`${targetOrigin}${PUSH_PATH}`, {
       method: 'POST',
       headers,
       body,
@@ -463,7 +492,8 @@ export class PushSender {
     entry.uncertainDelivery = false
     const refusal = await refusalOf(response)
     if (response.status === 410 || refusal === 'unregistered') {
-      this.options.log('info', `Apple no longer takes a push token of device ${deviceId}`)
+      const provider = entry.token.transport === 'fcm' ? 'FCM' : 'Apple'
+      this.options.log('info', `${provider} no longer takes a push token of device ${deviceId}`)
       this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
       return { retry: false }
     }
@@ -704,15 +734,37 @@ export function withoutActions(event: PushEvent): PushEvent {
   }
 }
 
-/** The token a push goes to: the device's, or its Live Activity's; null when it has none. */
+/** The token a push goes to: APNs (device or Live Activity) or Android FCM; null when it has none. */
 function tokenOf(push: DevicePush, job: PushJob): Entry['token'] | null {
   const target = push.target
   if (!target) return null
-  const { environment } = target.apns
-  if (job.type !== 'activity') return { kind: 'device', token: target.apns.token, environment }
-  const token = job.action === 'start' ? target.activity?.start : target.activity?.update
-  if (!token) return null
-  return { kind: job.action === 'start' ? 'activity-start' : 'activity-update', token, environment }
+  if (job.type === 'activity') {
+    if (!target.apns) return null
+    const token = job.action === 'start' ? target.activity?.start : target.activity?.update
+    if (!token) return null
+    return {
+      transport: 'apns',
+      kind: job.action === 'start' ? 'activity-start' : 'activity-update',
+      token,
+      environment: target.apns.environment,
+    }
+  }
+  if (target.apns) {
+    return {
+      transport: 'apns',
+      kind: 'device',
+      token: target.apns.token,
+      environment: target.apns.environment,
+    }
+  }
+  if (target.fcm) {
+    return {
+      transport: 'fcm',
+      kind: 'fcm',
+      token: target.fcm.token,
+    }
+  }
+  return null
 }
 
 async function refusalOf(response: Response): Promise<PushRefusal | null> {
