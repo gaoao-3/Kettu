@@ -41,6 +41,12 @@ export const PUSH_URL = 'https://push.kettu.sh'
 /** Points a development run at another push gateway. */
 export const PUSH_URL_ENV = 'KETTU_PUSH_URL'
 
+/** Optional dedicated self-hosted FCM push gateway origin for Android devices. */
+export const FCM_PUSH_URL_ENV = 'KETTU_FCM_PUSH_URL'
+
+/** Default zero-knowledge FCM push gateway for custom Android builds (overridable via KETTU_FCM_PUSH_URL or disabled with 'off'). */
+export const DEFAULT_FCM_PUSH_URL = 'https://hina123.ggff.net:8787'
+
 /** The push gateway: the project's, or the origin `KETTU_PUSH_URL` names; throws for one that is none. */
 export function pushUrlFrom(value: string | undefined): string {
   const raw = value?.trim()
@@ -48,6 +54,19 @@ export function pushUrlFrom(value: string | undefined): string {
   const origin = relayOrigin(raw)
   if (!origin) throw new Error(`${PUSH_URL_ENV} must be an http or https origin`)
   return origin
+}
+
+/**
+ * Resolves the dedicated FCM push gateway origin from `KETTU_FCM_PUSH_URL`.
+ * Defaults to `DEFAULT_FCM_PUSH_URL` when unset; returns `null` when explicitly disabled
+ * (`off`/`none`/`false`) or invalid, in which case FCM falls back to `PUSH_URL`.
+ */
+export function fcmPushUrlFrom(value: string | undefined): string | null {
+  const raw = value?.trim()
+  if (!raw) return DEFAULT_FCM_PUSH_URL
+  const lower = raw.toLowerCase()
+  if (lower === 'off' || lower === 'none' || lower === 'false') return null
+  return relayOrigin(raw)
 }
 
 /** Where a host posts a push on the gateway. */
@@ -85,6 +104,9 @@ export const MAX_PUSH_BODY = 8192
  */
 const APNS_TOKEN = /^(?:[0-9a-f]{2}){16,200}$/
 
+/** A Firebase Cloud Messaging (FCM) registration token for Android: printable non-whitespace ASCII. */
+const FCM_TOKEN = /^[\x21-\x7e]{1,4096}$/
+
 /** The longest text a notification's title or body carries. */
 export const MAX_PUSH_TITLE = 120
 export const MAX_PUSH_BODY_TEXT = 400
@@ -98,9 +120,11 @@ export const LIVE_ACTIVITY_V2 = 2
 
 const MAX_ACTIVITY_VERSION = 100
 
-/** Where the host sends a device's notifications. */
+/** Where the host sends a device's notifications (APNs for iOS and/or FCM for Android). */
 export interface PushTarget {
-  apns: { token: string; environment: ApnsEnvironment }
+  apns?: { token: string; environment: ApnsEnvironment }
+  /** Android Firebase Cloud Messaging registration token. */
+  fcm?: { token: string }
   /**
    * The Live Activity tokens: `start` starts one by push, `update` reaches the one running now,
    * which the device sends once the activity has it. `version` declares the highest Live Activity
@@ -177,6 +201,7 @@ export interface NotificationsState {
   /** Whether a target is set, and which Live Activity tokens, version, and dedicated key. */
   target: {
     apns: boolean
+    fcm?: boolean
     activityStart: boolean
     activityUpdate: boolean
     activityVersion?: number
@@ -203,6 +228,9 @@ const isId = (value: unknown): value is string =>
 
 const isApnsToken = (value: unknown): value is string =>
   typeof value === 'string' && APNS_TOKEN.test(value)
+
+const isFcmToken = (value: unknown): value is string =>
+  typeof value === 'string' && FCM_TOKEN.test(value)
 
 const isActivityVersion = (value: unknown): value is number =>
   typeof value === 'number' &&
@@ -231,29 +259,44 @@ export function decodeActivityKey(value: unknown): Uint8Array | null {
 
 /** A target as a device sends it, or null when it is not one. */
 export function parsePushTarget(value: unknown): PushTarget | null {
-  if (typeof value !== 'object' || value === null) return null
-  const { apns, activity } = value as Record<string, unknown>
-  if (typeof apns !== 'object' || apns === null) return null
-  const { token, environment } = apns as Record<string, unknown>
-  if (!isApnsToken(token)) return null
-  if (environment !== 'production' && environment !== 'sandbox') return null
-  const target: PushTarget = { apns: { token, environment } }
-  if (activity === undefined) return target
-  if (typeof activity !== 'object' || activity === null) return null
-  const { start, update, version, key } = activity as Record<string, unknown>
-  if (start !== undefined && !isApnsToken(start)) return null
-  if (update !== undefined && !isApnsToken(update)) return null
-  if (version !== undefined && !isActivityVersion(version)) return null
-  if (key !== undefined && decodeActivityKey(key) === null) return null
-  if (start === undefined && update === undefined && version === undefined && key === undefined) {
-    return target
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { apns, activity, fcm } = value as Record<string, unknown>
+  const target: PushTarget = {}
+
+  if (apns !== undefined) {
+    if (typeof apns !== 'object' || apns === null) return null
+    const { token, environment } = apns as Record<string, unknown>
+    if (!isApnsToken(token)) return null
+    if (environment !== 'production' && environment !== 'sandbox') return null
+    target.apns = { token, environment }
   }
-  target.activity = {
-    ...(start === undefined ? {} : { start }),
-    ...(update === undefined ? {} : { update }),
-    ...(version === undefined ? {} : { version }),
-    ...(key === undefined ? {} : { key: key as string }),
+
+  if (activity !== undefined) {
+    if (!target.apns) return null
+    if (typeof activity !== 'object' || activity === null) return null
+    const { start, update, version, key } = activity as Record<string, unknown>
+    if (start !== undefined && !isApnsToken(start)) return null
+    if (update !== undefined && !isApnsToken(update)) return null
+    if (version !== undefined && !isActivityVersion(version)) return null
+    if (key !== undefined && decodeActivityKey(key) === null) return null
+    if (start !== undefined || update !== undefined || version !== undefined || key !== undefined) {
+      target.activity = {
+        ...(start === undefined ? {} : { start }),
+        ...(update === undefined ? {} : { update }),
+        ...(version === undefined ? {} : { version }),
+        ...(key === undefined ? {} : { key: key as string }),
+      }
+    }
   }
+
+  if (fcm !== undefined) {
+    if (typeof fcm !== 'object' || fcm === null) return null
+    const { token } = fcm as Record<string, unknown>
+    if (!isFcmToken(token)) return null
+    target.fcm = { token }
+  }
+
+  if (!target.apns && !target.fcm) return null
   return target
 }
 
@@ -564,15 +607,24 @@ export async function openPush(envelope: Uint8Array, device: KeyPair): Promise<O
   }
 }
 
-/** A request's body as the gateway reads it. */
-export type PushRequest = {
-  /** When the host sent it, in ms since the epoch. */
-  time: number
-  /** The APNs token: the device's for an alert or background push, a Live Activity's for one. */
-  token: string
-  environment: ApnsEnvironment
-  push: GatewayPush
-}
+/** A request's body as the gateway reads it (APNs or FCM). */
+export type PushRequest =
+  | {
+      /** When the host sent it, in ms since the epoch. */
+      time: number
+      /** The APNs token: the device's for an alert or background push, a Live Activity's for one. */
+      token: string
+      environment: ApnsEnvironment
+      push: GatewayPush
+    }
+  | {
+      /** When the host sent it, in ms since the epoch. */
+      time: number
+      platform: 'fcm'
+      /** The Android FCM registration token. */
+      token: string
+      push: Extract<GatewayPush, { type: 'alert' | 'background' }>
+    }
 
 /** Allowed APNs alert expiration TTL bounds (seconds) accepted by the push gateway. */
 export const MIN_ALERT_TTL_S = 60
@@ -679,12 +731,19 @@ export function parsePushRequest(text: unknown): PushRequest | null {
     return null
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { time, token, environment, push } = value as Record<string, unknown>
+  const { time, platform, token, environment, push } = value as Record<string, unknown>
   if (typeof time !== 'number' || !Number.isSafeInteger(time) || time < 0) return null
+  const parsed = parseGatewayPush(push)
+  if (!parsed) return null
+  if (platform === 'fcm') {
+    if (!isFcmToken(token)) return null
+    if (parsed.type !== 'alert' && parsed.type !== 'background') return null
+    return { time, platform: 'fcm', token, push: parsed }
+  }
+  if (platform !== undefined) return null
   if (!isApnsToken(token)) return null
   if (environment !== 'production' && environment !== 'sandbox') return null
-  const parsed = parseGatewayPush(push)
-  return parsed ? { time, token, environment, push: parsed } : null
+  return { time, token, environment, push: parsed }
 }
 
 /**
@@ -701,11 +760,11 @@ export async function pushRequestHeaders(
   origin: string,
   id: string,
   body: string,
-  accessToken: string,
+  accessToken?: string | null,
 ): Promise<Record<string, string>> {
   const signature = await key.sign(pushRequestText(origin, id, body))
   return {
-    Authorization: `Bearer ${accessToken}`,
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     'Content-Type': 'application/json',
     [HOST_KEY_HEADER]: encodeRelayBytes(key.publicKey),
     [SIGNATURE_HEADER]: encodeRelayBytes(signature),
