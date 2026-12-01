@@ -1,0 +1,151 @@
+name: Sync & Publish FCM Daemon
+
+on:
+  schedule:
+    # Sync with upstream KettuAI/Kettu every 6 hours
+    - cron: '17 */6 * * *'
+  push:
+    branches:
+      - feat/android-fcm-push
+  workflow_dispatch:
+    inputs:
+      force_publish:
+        description: 'Force rebuild and republish fcm-daemon-latest even if unchanged'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-fcm-daemon
+  cancel-in-progress: false
+
+jobs:
+  sync-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout feat/android-fcm-push
+        uses: actions/checkout@v5
+        with:
+          ref: feat/android-fcm-push
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Rebase onto latest upstream KettuAI/Kettu main
+        id: rebase
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/KettuAI/Kettu.git || git remote set-url upstream https://github.com/KettuAI/Kettu.git
+          git fetch upstream main --depth=200 || git fetch upstream main
+
+          OLD_HEAD="$(git rev-parse HEAD)"
+          UPSTREAM_HEAD="$(git rev-parse upstream/main)"
+          MERGE_BASE="$(git merge-base HEAD upstream/main)"
+
+          if [ "$MERGE_BASE" != "$UPSTREAM_HEAD" ]; then
+            echo "Upstream moved ($MERGE_BASE -> $UPSTREAM_HEAD); rebasing feat/android-fcm-push..."
+            git rebase upstream/main
+            git push --force-with-lease origin HEAD:feat/android-fcm-push
+            echo "rebased=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Already up to date with upstream/main ($UPSTREAM_HEAD)."
+            echo "rebased=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Also keep fork main in sync with upstream/main when fast-forwardable
+          git push origin upstream/main:refs/heads/main || true
+
+          NEW_HEAD="$(git rev-parse HEAD)"
+          echo "head=$NEW_HEAD" >> "$GITHUB_OUTPUT"
+          echo "upstream_head=$UPSTREAM_HEAD" >> "$GITHUB_OUTPUT"
+
+      - name: Check if fcm-daemon-latest already matches HEAD
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "${{ github.event.inputs.force_publish }}" = "true" ] || [ "${{ github.event_name }}" = "push" ] || [ "${{ steps.rebase.outputs.rebased }}" = "true" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PUBLISHED_COMMIT="$(gh release download fcm-daemon-latest -p manifest.json -O - 2>/dev/null | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.commit || '')" 2>/dev/null || true)"
+          if [ "$PUBLISHED_COMMIT" = "${{ steps.rebase.outputs.head }}" ]; then
+            echo "fcm-daemon-latest already built for $PUBLISHED_COMMIT; skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        if: steps.check.outputs.should_build == 'true'
+        uses: pnpm/action-setup@v4
+
+      - name: Install dependencies (skip Electron binary download)
+        if: steps.check.outputs.should_build == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Run FCM tests and build standalone remote-host.cjs
+        if: steps.check.outputs.should_build == 'true'
+        run: node tools/fcm-daemon/sync-and-build.mjs
+
+      - name: Publish rolling fcm-daemon-latest release
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          UPSTREAM_HEAD: ${{ steps.rebase.outputs.upstream_head }}
+          BRANCH_HEAD: ${{ steps.rebase.outputs.head }}
+        run: |
+          SHA="$(awk '{print $1}' out/fcm-daemon/SHA256SUMS.txt)"
+          {
+            echo "Automated standalone \`remote-host.cjs\` build with Android FCM end-to-end encrypted push support."
+            echo ""
+            echo "- **Upstream base**: \`${UPSTREAM_HEAD}\`"
+            echo "- **Branch commit**: \`${BRANCH_HEAD}\`"
+            echo "- **SHA-256**: \`${SHA}\`"
+            echo ""
+            echo "### Quick Install (Linux / macOS)"
+            echo '```bash'
+            echo 'curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher'
+            echo '```'
+            echo ""
+            echo "### Quick Install (Windows PowerShell)"
+            echo '```powershell'
+            echo 'irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex'
+            echo '```'
+          } > out/fcm-daemon/RELEASE_NOTES.md
+
+          if gh release view fcm-daemon-latest >/dev/null 2>&1; then
+            gh release edit fcm-daemon-latest \
+              --title "FCM Daemon Latest (Auto-Synced)" \
+              --notes-file out/fcm-daemon/RELEASE_NOTES.md \
+              --target feat/android-fcm-push
+            gh release upload fcm-daemon-latest --clobber \
+              out/fcm-daemon/remote-host.cjs \
+              out/fcm-daemon/SHA256SUMS.txt \
+              out/fcm-daemon/manifest.json \
+              tools/fcm-daemon/install-fcm-daemon.sh \
+              tools/fcm-daemon/install-fcm-daemon.ps1
+          else
+            gh release create fcm-daemon-latest \
+              --title "FCM Daemon Latest (Auto-Synced)" \
+              --notes-file out/fcm-daemon/RELEASE_NOTES.md \
+              --target feat/android-fcm-push \
+              --prerelease \
+              out/fcm-daemon/remote-host.cjs \
+              out/fcm-daemon/SHA256SUMS.txt \
+              out/fcm-daemon/manifest.json \
+              tools/fcm-daemon/install-fcm-daemon.sh \
+              tools/fcm-daemon/install-fcm-daemon.ps1
+          fi
