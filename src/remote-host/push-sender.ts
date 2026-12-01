@@ -325,6 +325,33 @@ export class PushSender {
     return Boolean(queue?.some((entry) => !entry.cancelled && entry.key === key))
   }
 
+  /** Immediately cancels every queued and in-flight push for a device. */
+  cancelDevice(deviceId: string): void {
+    const queue = this.queues.get(deviceId)
+    if (queue) {
+      for (const entry of queue) {
+        if (!entry.cancelled) {
+          entry.cancelled = true
+          entry.abort.abort()
+          if (
+            entry.job.type === 'activity' &&
+            entry.job.action === 'start' &&
+            !entry.notifiedNotSent
+          ) {
+            entry.notifiedNotSent = true
+            this.options.activityStartNotSent?.(entry.job)
+          }
+        }
+      }
+      this.queues.delete(deviceId)
+    }
+    const current = this.active.get(deviceId)
+    if (current && !current.cancelled) {
+      current.cancelled = true
+      current.abort.abort()
+    }
+  }
+
   /** Ends every wait; what is queued is dropped. */
   stop(): void {
     this.stopped = true
@@ -466,7 +493,13 @@ export class PushSender {
             environment: entry.token.environment,
             push,
           })
-    const headers = await pushRequestHeaders(key, targetOrigin, hostId, body, accessToken)
+    const headers = await pushRequestHeaders(
+      key,
+      targetOrigin,
+      hostId,
+      body,
+      dedicatedFcmUrl ? null : accessToken,
+    )
     if (entry.cancelled || this.stopped) return { retry: false }
     const sentAt = this.now()
     entry.uncertainDelivery = true

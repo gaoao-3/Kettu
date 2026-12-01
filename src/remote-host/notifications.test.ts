@@ -37,7 +37,13 @@ afterEach(async () => {
 
 async function setup(
   fetchImpl: typeof fetch,
-  overrides: { fcmUrl?: string | null; token?: () => string | null } = {},
+  overrides: {
+    fcmUrl?: string | null
+    token?: () => string | null
+    account?: () => string | null
+    deviceAccount?: string | null
+    mergeMs?: number
+  } = {},
 ) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-'))
   dirs.push(dir)
@@ -51,6 +57,7 @@ async function setup(
     kind: 'ios',
     platform: 'ios',
     model: 'iPhone 17 Pro',
+    ...(overrides.deviceAccount !== undefined ? { account: overrides.deviceAccount } : {}),
   }))!
   const notifications = new DeviceNotifications({
     devices,
@@ -60,13 +67,14 @@ async function setup(
     ...(overrides.fcmUrl !== undefined ? { fcmUrl: overrides.fcmUrl } : {}),
     hostName: () => 'Studio',
     token: overrides.token ?? (() => 'access-token'),
+    ...(overrides.account ? { account: overrides.account } : {}),
     showing: () => false,
     foreground: () => false,
     tell: () => {},
     storeKey: crypto.randomBytes(32),
     log: () => {},
     fetch: fetchImpl,
-    mergeMs: 5,
+    mergeMs: overrides.mergeMs ?? 5,
     retry: { firstMs: 5, maxMs: 10, attempts: 2 },
   })
   return { dir, devices, paired, deviceKey, notifications }
@@ -399,6 +407,178 @@ describe('DeviceNotifications Android FCM delivery', () => {
       auth: 'Bearer access-token',
     })
     await expect.poll(() => env.devices.push(env.paired.id)?.target).toBeNull()
+    env.notifications.stop()
+  })
+
+  it('never leaks Kettu accessToken to a dedicated FCM gateway even when signed in', async () => {
+    const requests: { url: string; auth: string | null }[] = []
+    const env = await setup(
+      async (input, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push({ url: String(input), auth: headers.get('authorization') })
+        return Response.json({ ok: true }, { status: 200 })
+      },
+      {
+        fcmUrl: 'https://fcm-gateway.example.test:8787',
+        token: () => 'super-secret-kettu-account-token',
+      },
+    )
+
+    await env.notifications.update(env.paired.id, {
+      target: { fcm: { token: FCM_TOKEN } },
+      choices: { onlyAway: false },
+    })
+
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-fcm-no-bearer',
+      title: 'Done',
+      body: 'No bearer leak',
+      inFront: false,
+      devices: [],
+    })
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0]).toEqual({
+      url: 'https://fcm-gateway.example.test:8787/v1/push',
+      auth: null,
+    })
+    env.notifications.stop()
+  })
+
+  it('blocks pushes to devices belonging to another Kettu account and cancels queued pushes on account switch', async () => {
+    const requests: string[] = []
+    let currentAccount: string | null = 'acc_alpha'
+    const env = await setup(
+      async (input) => {
+        requests.push(String(input))
+        return Response.json({ ok: true }, { status: 200 })
+      },
+      {
+        fcmUrl: 'https://fcm-gateway.example.test:8787',
+        account: () => currentAccount,
+        deviceAccount: 'acc_alpha',
+        mergeMs: 30,
+      },
+    )
+
+    await env.notifications.update(env.paired.id, {
+      target: { fcm: { token: FCM_TOKEN } },
+      choices: { onlyAway: false },
+    })
+
+    // Queue a push while on acc_alpha, then immediately switch to acc_beta before merge window fires.
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-before-switch',
+      title: 'Before switch',
+      body: 'Should be cancelled on switch',
+      inFront: false,
+      devices: [],
+    })
+    currentAccount = 'acc_beta'
+    env.notifications.accountChanged()
+
+    // Also emit a new event under acc_beta: acc_alpha device must never receive it.
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-after-switch',
+      title: 'Beta secret',
+      body: 'Must never reach acc_alpha phone',
+      inFront: false,
+      devices: [],
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(requests).toHaveLength(0)
+
+    // Switching back to acc_alpha restores delivery without re-pairing.
+    currentAccount = 'acc_alpha'
+    env.notifications.accountChanged()
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-back-alpha',
+      title: 'Back to alpha',
+      body: 'Allowed again',
+      inFront: false,
+      devices: [],
+    })
+    await expect.poll(() => requests.length).toBe(1)
+    env.notifications.stop()
+  })
+
+  it('rechecks muted sessions and preference toggles before delivering queued pushes', async () => {
+    const requests: string[] = []
+    const env = await setup(
+      async (input) => {
+        requests.push(String(input))
+        return Response.json({ ok: true }, { status: 200 })
+      },
+      {
+        fcmUrl: 'https://fcm-gateway.example.test:8787',
+        mergeMs: 35,
+      },
+    )
+
+    await env.notifications.update(env.paired.id, {
+      target: { fcm: { token: FCM_TOKEN } },
+      choices: { onlyAway: false, turnEnded: true, muted: [] },
+    })
+
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-muted-midflight',
+      title: 'Muted session',
+      body: 'Should be dropped',
+      inFront: false,
+      devices: [],
+    })
+
+    // Mute the session before the merge window fires.
+    await env.notifications.update(env.paired.id, {
+      choices: { muted: ['sess-muted-midflight'] },
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(requests).toHaveLength(0)
+    env.notifications.stop()
+  })
+
+  it('aborts in-flight pushes when a device is forgotten', async () => {
+    let aborted = false
+    let started: () => void = () => {}
+    const waitStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const env = await setup(
+      async (_input, init) => {
+        started()
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      },
+      {
+        fcmUrl: 'https://fcm-gateway.example.test:8787',
+      },
+    )
+
+    await env.notifications.update(env.paired.id, {
+      target: { fcm: { token: FCM_TOKEN } },
+      choices: { onlyAway: false },
+    })
+    env.notifications.attention({
+      kind: 'turn-ended',
+      sessionId: 'sess-forget',
+      title: 'Abort me',
+      body: 'In flight',
+      inFront: false,
+      devices: [],
+    })
+    await waitStarted
+    env.notifications.forget(env.paired.id)
+    await expect.poll(() => aborted).toBe(true)
     env.notifications.stop()
   })
 })

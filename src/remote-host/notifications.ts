@@ -12,7 +12,7 @@ import type {
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import { addLogSecret } from '@shared/log/process-log'
-import type { PairedDevice } from '@shared/remote/device'
+import { otherAccount, type PairedDevice } from '@shared/remote/device'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   DEFAULT_CHOICES,
@@ -52,6 +52,8 @@ export interface DeviceNotificationsOptions {
   fcmUrl?: string | null
   hostName(): string
   token(): string | null
+  /** The host's current Kettu account id, or null while signed out. */
+  account?(): string | null
   /** Whether the device shows the session in front now. */
   showing(deviceId: string, sessionId: string): boolean
   /** Whether the device is connected and in the foreground, as a browser's page in view. */
@@ -374,7 +376,7 @@ export class DeviceNotifications {
       device: (id) => {
         const device = devices.get(id)
         const push = devices.push(id)
-        return device && push ? { publicKey: device.publicKey, push } : null
+        return this.isDeviceAllowed(device) && push ? { publicKey: device.publicKey, push } : null
       },
       unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
       shouldSend: (job) => this.notifier.isJobValid(job),
@@ -390,7 +392,7 @@ export class DeviceNotifications {
       device: (id) => {
         const device = devices.get(id)
         const push = devices.push(id)
-        return device && push?.web
+        return this.isDeviceAllowed(device) && push?.web
           ? { publicKey: device.publicKey, web: push.web, details: push.choices.details }
           : null
       },
@@ -403,6 +405,7 @@ export class DeviceNotifications {
     this.notifier = new Notifier({
       devices: () =>
         devices.list().flatMap((device): NotifierDevice[] => {
+          if (!this.isDeviceAllowed(device)) return []
           const push = devices.push(device.id)
           return push ? [{ id: device.id, push }] : []
         }),
@@ -554,9 +557,27 @@ export class DeviceNotifications {
     )
   }
 
+  /** Whether a paired device is allowed to receive pushes under the host's current account. */
+  private isDeviceAllowed(device: PairedDevice | null): device is PairedDevice {
+    if (!device) return false
+    return !otherAccount(device, this.options.account?.() ?? null)
+  }
+
+  /** Host switched Kettu accounts: cancel queued and in-flight pushes for other-account devices. */
+  accountChanged(): void {
+    const account = this.options.account?.() ?? null
+    if (account === null) return
+    for (const device of this.options.devices.list()) {
+      if (otherAccount(device, account)) {
+        this.forget(device.id)
+      }
+    }
+  }
+
   /** A device was removed, and its notifications with it. */
   forget(deviceId: string): void {
     this.notifier.forget(deviceId)
+    this.sender.cancelDevice(deviceId)
     this.withdrawn.delete(deviceId)
   }
 

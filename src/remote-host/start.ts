@@ -402,6 +402,7 @@ export function startRemoteHost(
             ...(fcmPushUrl ? { fcmUrl: fcmPushUrl } : {}),
             hostName: () => server.options.host.name,
             token: () => relayToken,
+            account: () => account,
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),
             foreground: (deviceId) => server.foreground(deviceId),
             focusedSessions: (deviceId) => server.focusedSessions(deviceId),
@@ -974,7 +975,10 @@ export function startRemoteHost(
         const next = isAccountId(message.account) ? message.account : null
         if (next === account) break
         account = next
-        withServing(({ server: s }) => s.accountChanged())
+        withServing(({ server: s, notifications: n }) => {
+          s.accountChanged()
+          n?.accountChanged()
+        })
         withRunning(() => client?.accountChanged())
         break
       }

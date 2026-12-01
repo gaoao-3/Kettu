@@ -490,6 +490,20 @@ export class Notifier {
     if (job.type === 'alert') {
       if (this.held(choices)) return false
       const { event } = job
+      if (
+        (event.kind === 'permission' ||
+          event.kind === 'turn-ended' ||
+          event.kind === 'error' ||
+          event.kind === 'routine-ended' ||
+          event.kind === 'routine-paused' ||
+          event.kind === 'plan-limit') &&
+        !wants(choices, event.kind)
+      ) {
+        return false
+      }
+      if ('sessionId' in event && event.sessionId && choices.muted.includes(event.sessionId)) {
+        return false
+      }
       if (event.kind === 'permission') {
         const ids = this.waiting.get(event.sessionId)
         if (!ids) return false
@@ -673,10 +687,13 @@ export class Notifier {
     occurredAt: number,
   ): void {
     const device = this.options.devices().find((entry) => entry.id === deviceId)
-    if (!device || !reachable(device.push) || this.held(device.push.choices)) return
+    if (!device) return
+    const { choices } = device.push
+    if (!reachable(device.push) || !wants(choices, attention.kind) || this.held(choices)) return
     if (this.options.notifiesItself?.(deviceId)) return
-    if (attention.sessionId !== undefined && this.options.showing(deviceId, attention.sessionId)) {
-      return
+    if (attention.sessionId !== undefined) {
+      if (choices.muted.includes(attention.sessionId)) return
+      if (this.options.showing(deviceId, attention.sessionId)) return
     }
     if (!this.applies(subject, attention)) return
     let told = this.told.get(deviceId)
