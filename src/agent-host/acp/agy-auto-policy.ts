@@ -57,6 +57,12 @@ export interface McpToolHints {
 export interface AgyEvalContext {
   readonly cwd: string | null
   readonly autoMode: boolean
+  /**
+   * 为 true 表示底层 agy 自身运行在原生 `auto` 模式（非 Kettu 托管的 default+风险引擎回退）：
+   * 仅自动放行 Kettu 预批准/可逆内置 MCP 工具与本会话授权记忆，凡被 agy 原生引擎升级到
+   * `session/request_permission` 的内置工具与第三方 MCP 一律交由用户确认，不绕过 agy 原生判定。
+   */
+  readonly nativeAuto?: boolean
   readonly allowed: AgyAutoAllow | undefined
   readonly sessionGrants?: AgySessionGrants
   /** agy 自身 settings.json 中用户显式配置的 permissions.ask 规则列表。 */
@@ -3064,6 +3070,12 @@ export function evaluateAgyPermission(
       }
     }
     return { action: 'ask', risk: 'risky', sessionGrant: null }
+  }
+
+  // 5.5 原生 Auto 模式下，非 Kettu 内置工具已先经 agy 原生自动审批引擎评估；
+  // 既然 agy 仍向 Kettu 发出权限请求，说明 agy 明确要求用户确认，不得由 Kettu 兜底策略绕过。
+  if (ctx.nativeAuto) {
+    return evaluateAskMetadata(toolCall, ctx)
   }
 
   // 6. 第三方 / 插件 MCP 工具。

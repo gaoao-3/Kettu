@@ -1109,8 +1109,13 @@ describe("agy's full access", () => {
     sent.length = 0
 
     const auto = await connection.setConfigOption(sessionId, 'mode', 'auto')
-    // 重启退出完全访问后 agy 底层即位于 default，Kettu 直接托管 Auto，无需多余 set mode=auto。
-    expect(agy.methods()).toEqual(['resume', 'set model=claude', 'set thought_level=low'])
+    // When agy natively offers auto, leaving full access sends mode=auto directly to agy.
+    expect(agy.methods()).toEqual([
+      'resume',
+      'set model=claude',
+      'set thought_level=low',
+      'set mode=auto',
+    ])
     expect(
       (sent[0]!.params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-flag'],
     ).toBeUndefined()
@@ -1132,7 +1137,7 @@ describe("agy's full access", () => {
     await connection.setConfigOption(sessionId, 'mode', FULL)
     expect(agy.methods()).toEqual([])
     const auto = await connection.setConfigOption(sessionId, 'mode', 'auto')
-    expect(agy.methods()).toEqual(['resume'])
+    expect(agy.methods()).toEqual(['resume', 'set mode=auto'])
     expect(valueOf(auto, 'mode')).toBe('auto')
     connection.close()
   })
@@ -2199,8 +2204,8 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
     { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
   ]
 
-  it('切入托管 Auto 保持底层 default，切换模型或收到配置更新时保留 Auto，切回 default 不发多余 RPC', async () => {
-    const agy = flaggedAgy('1.5.17', '--dangerously-skip-permissions')
+  it('agy 原生支持 auto 时直接透传 set mode=auto，切换模型与退出 plan 均保持原生 auto', async () => {
+    const agy = flaggedAgy('1.5.21', '--dangerously-skip-permissions')
     const { connection, sent } = agy
     await connection.initialize('1.0.0')
     const { sessionId, config: opened } = await connection.newSession('/repo')
@@ -2209,33 +2214,130 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
     connection.register(sessionId, target)
     sent.length = 0
 
-    // 从 default 切入 Auto：底层已在 default，0 次 RPC。
+    // 从 default 切入 Auto：直接透传给 agy 原生 auto 模式。
     const autoConfig = await connection.setConfigOption(sessionId, 'mode', 'auto')
-    expect(agy.methods()).toEqual([])
+    expect(agy.methods()).toEqual(['set mode=auto'])
     expect(valueOf(autoConfig, 'mode')).toBe('auto')
+    sent.length = 0
 
-    // 切换模型时 agy 回传底层 default，Kettu 必须保持对外展示为 auto。
+    // 切换模型时保持原生 auto。
     const afterModel = await connection.setConfigOption(sessionId, 'model', 'claude')
     expect(agy.methods()).toEqual(['set model=claude'])
     expect(valueOf(afterModel, 'mode')).toBe('auto')
     expect(valueOf(afterModel, 'model')).toBe('claude')
     sent.length = 0
 
-    // 切回 default：底层仍在 default，0 次 RPC 且对外恢复为 default。
+    // 切回 default：直接发 set mode=default 给 agy。
     const backDefault = await connection.setConfigOption(sessionId, 'mode', 'default')
-    expect(agy.methods()).toEqual([])
+    expect(agy.methods()).toEqual(['set mode=default'])
     expect(valueOf(backDefault, 'mode')).toBe('default')
 
-    // 进入 plan 再切入 Auto：需要发 set mode=default 让底层退出 Plan 模式。
+    // 进入 plan 再切入 Auto：直接发 set mode=auto 给 agy。
     await connection.setConfigOption(sessionId, 'mode', 'plan')
     sent.length = 0
     const exitPlanAuto = await connection.setConfigOption(sessionId, 'mode', 'auto')
-    expect(agy.methods()).toEqual(['set mode=default'])
+    expect(agy.methods()).toEqual(['set mode=auto'])
     expect(valueOf(exitPlanAuto, 'mode')).toBe('auto')
     connection.close()
   })
 
-  it('当 agy 自身未返回 auto 选项（如企业账号/无沙箱环境）时，由 Kettu 补齐 auto 模式', async () => {
+  it('原生 Auto 模式下自动放行安全 Kettu MCP 工具，但尊重 agy 对内置工具与第三方 MCP 的询问', async () => {
+    const requestsSeen: PermissionRequest[] = []
+    const answersSent: unknown[] = []
+    const agy = flaggedAgy('1.5.21', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+          autoAllow: ['read_kettu_guide'],
+          autoModeAllow: ['create_artifact'],
+        },
+      ],
+    })
+    const base = threadTarget()
+    const target: SessionTarget = {
+      ...base.target,
+      requestPermission: async (req) => {
+        requestsSeen.push(req)
+        base.target.apply(req.output)
+        return { optionId: 'deny' }
+      },
+    }
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+
+    const autoConfig = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    target.apply({ patches: [{ op: 'session.update', changes: { config: autoConfig } }], effects: [] })
+
+    agy.send(async (client) => {
+      const ask = async (
+        toolCallId: string,
+        name: string,
+        rawInput: Record<string, unknown>,
+        kind: ToolCallUpdate['kind'] = 'other',
+      ) => {
+        const tc = {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name,
+          kind,
+          status: 'pending',
+          title: `Run ${name}`,
+          rawInput,
+        }
+        await client.notify(methods.client.session.update, update(sessionId, tc))
+        answersSent.push(
+          await client.request(methods.client.session.requestPermission, {
+            sessionId,
+            toolCall: tc,
+            options: OPTIONS,
+          } as never),
+        )
+      }
+      // Kettu 内置可逆 MCP 工具 -> 自动放行
+      await ask('tc-kettu-auto', 'mcp_kettu_create_artifact', { title: 'Demo' })
+      // 若 agy 原生 auto 仍将内置工具或第三方 MCP 上报给 Kettu，必须交由用户审批而不被绕过
+      await ask('tc-native-edit', 'edit_file', { Path: '/repo/src/app.ts' }, 'edit')
+      await ask('tc-native-cmd', 'run_command', { CommandLine: 'git status' }, 'execute')
+      await ask('tc-native-mcp', 'mcp_github_get_commit', { owner: 'a', repo: 'b', sha: '1' })
+    })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+
+    expect(requestsSeen.map((r) => r.toolCallId)).toEqual([
+      'tc-native-edit',
+      'tc-native-cmd',
+      'tc-native-mcp',
+    ])
+    expect(answersSent).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'allow' } },
+      { outcome: { outcome: 'selected', optionId: 'deny' } },
+      { outcome: { outcome: 'selected', optionId: 'deny' } },
+      { outcome: { outcome: 'selected', optionId: 'deny' } },
+    ])
+    connection.close()
+  })
+
+  it('当 agy 自身未返回 auto 选项（如企业账号/无沙箱环境）时，由 Kettu 补齐并托管 auto 模式', async () => {
+    const sets: { configId: string; value: unknown }[] = []
+    let mode = 'default'
+    const noAutoOptions = () => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select' as const,
+        currentValue: mode,
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]
     const app = agent({ name: 'agy-no-auto' })
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
@@ -2245,20 +2347,15 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
       }))
       .onRequest(methods.agent.session.new, () => ({
         sessionId: 's-no-auto',
-        configOptions: [
-          {
-            id: 'mode',
-            name: 'Mode',
-            category: 'mode',
-            type: 'select' as const,
-            currentValue: 'default',
-            options: [
-              { value: 'default', name: 'Default' },
-              { value: 'plan', name: 'Plan' },
-            ],
-          },
-        ],
+        configOptions: noAutoOptions(),
       }))
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        sets.push({ configId: ctx.params.configId, value: ctx.params.value })
+        if (ctx.params.configId === 'mode' && typeof ctx.params.value === 'string') {
+          mode = ctx.params.value
+        }
+        return { configOptions: noAutoOptions() }
+      })
     const connection = AcpConnection.connect(inProcessTransport(app), {
       traffic: () => {},
       account: () => {},
@@ -2272,7 +2369,16 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
     const modeOption = config.find((o) => o.id === 'mode')!
     expect(modeOption.choices!.map((c) => c.value)).toEqual(['default', 'auto', 'plan'])
     const switched = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    expect(sets).toEqual([])
     expect(valueOf(switched, 'mode')).toBe('auto')
+    const backDefault = await connection.setConfigOption(sessionId, 'mode', 'default')
+    expect(sets).toEqual([])
+    expect(valueOf(backDefault, 'mode')).toBe('default')
+    await connection.setConfigOption(sessionId, 'mode', 'plan')
+    sets.length = 0
+    const exitPlanAuto = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    expect(sets).toEqual([{ configId: 'mode', value: 'default' }])
+    expect(valueOf(exitPlanAuto, 'mode')).toBe('auto')
     connection.close()
   })
 

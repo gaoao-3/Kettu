@@ -1,7 +1,7 @@
 // agy 的模式托管与完全访问（`--dangerously-skip-permissions`）：
 // 1. 完全访问通过会话路由器带参数重启进程实现，底层 agy 保持 default；
-// 2. Auto 模式同样由 Kettu 托管：底层 agy 保持 default，使所有文件修改、命令执行与 MCP 调用
-//    均经过 Kettu 的风险引擎（agy-auto-policy），既消除高频误拦，又能真正拦截工作区内删核心文件与改 .env。
+// 2. 当 agy 原生提供 auto 模式时，直接透传 `mode=auto` 给 agy CLI（使用其原生沙箱、自动审批引擎与 settings.json）；
+// 3. 仅当 agy 本身未返回 auto（如企业账号或无终端沙箱环境）时，由 Kettu 补齐并托管 Auto 模式（底层保持 default，经 agy-auto-policy 评估）。
 
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/thread'
@@ -20,6 +20,18 @@ export const HELD_MODE = 'default'
  * where a request asks it to start the session's process with it (`SESSION_FLAG_META` there).
  */
 export const SESSION_FLAG_META = 'sh.kettu/session-flag'
+
+/** Whether raw agy config (before Kettu mode synthesis) carries a `mode` select option with choices. */
+export function hasModeChoices(config: readonly ConfigOption[]): boolean {
+  const mode = config.find((option) => option.id === MODE_OPTION && option.type === 'select')
+  return Array.isArray(mode?.choices) && mode.choices.length > 0
+}
+
+/** Whether raw agy config (before Kettu mode synthesis) natively offers `auto` mode. */
+export function hasNativeAuto(config: readonly ConfigOption[]): boolean {
+  const mode = config.find((option) => option.id === MODE_OPTION && option.type === 'select')
+  return mode?.choices?.some((choice) => choice.value === AUTO_MODE) === true
+}
 
 /** Whether agy offers full access: a version it was checked on, behind a router that found the flag. */
 export function offersFullAccess(version: string | null, meta: unknown): boolean {

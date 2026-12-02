@@ -443,6 +443,40 @@ describe('agy-auto-policy: 第三方 MCP、网页读取与用户 settings.json �
     }
   })
 
+  it('原生 Auto 模式下仅自动放行 Kettu 安全内置工具与本会话授权，不绕过 agy 上报的内置与外部工具询问', () => {
+    const grants = new AgySessionGrants('linux')
+    grants.add({ kind: 'mcp_tool', tool: 'mcp_github_get_me', label: 'github/get_me' })
+    const ctx = makeCtx({ autoMode: true, nativeAuto: true, sessionGrants: grants })
+
+    expect(evaluateAgyPermission(call('mcp_kettu_create_artifact', { title: 'Doc' }), ctx)).toEqual({
+      action: 'allow',
+      source: 'auto',
+    })
+    expect(evaluateAgyPermission(call('mcp_github_get_me'), ctx)).toEqual({
+      action: 'allow',
+      source: 'session_grant',
+    })
+    expect(
+      evaluateAgyPermission(call('edit_file', { Path: `${CWD}/src/app.ts` }), ctx),
+    ).toMatchObject({
+      action: 'ask',
+      risk: 'safe',
+      sessionGrant: { kind: 'write_dir', dir: `${CWD}/src` },
+    })
+    expect(
+      evaluateAgyPermission(call('run_command', { CommandLine: 'git status' }), ctx),
+    ).toMatchObject({
+      action: 'ask',
+      risk: 'safe',
+      sessionGrant: { kind: 'command_prefix', prefix: ['git', 'status'] },
+    })
+    expect(evaluateAgyPermission(call('mcp_github_get_commit'), ctx)).toMatchObject({
+      action: 'ask',
+      risk: 'safe',
+      sessionGrant: { kind: 'mcp_tool', tool: 'mcp_github_get_commit' },
+    })
+  })
+
   it('非 Auto 模式下不替用户自动放行常规操作，但为非高危请求生成本会话允许元数据', () => {
     const ctx = makeCtx({ autoMode: false })
     expect(

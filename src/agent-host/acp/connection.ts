@@ -117,6 +117,8 @@ import {
   FULL_ACCESS,
   HELD_MODE,
   SESSION_FLAG_META,
+  hasModeChoices,
+  hasNativeAuto,
   mergePreservedConfig,
   needsRestore,
   offersFullAccess,
@@ -446,13 +448,15 @@ interface AgyPlans {
   last: string | null
 }
 
-/** agy 会话的访问模式与重启状态（同时承载完全访问重启与 Kettu 托管 Auto 模式）。 */
+/** agy 会话的访问模式与重启状态（同时承载完全访问重启、原生 Auto 透传与无原生 Auto 时的托管回退）。 */
 interface AgyAccess {
   cwd: string
   options: SessionOptions
   /** 底层进程是否以 `--dangerously-skip-permissions` 启动。 */
   full: boolean
-  /** 当前是否处于 Kettu 托管的 Auto 模式（底层 agy 保持 default，审批统一经 Kettu 风险引擎）。 */
+  /** 底层 agy 是否原生支持 `auto` 模式（支持时直接透传 `mode=auto` 给 agy）。 */
+  nativeAuto: boolean
+  /** 当前是否处于 Kettu 托管的 Auto 回退模式（仅在 agy 不提供原生 auto 时启用，底层保持 default）。 */
   managedAuto: boolean
   /** 底层 agy 进程当前实际的 mode 值（未覆盖前）。 */
   rawMode: string | null
@@ -710,6 +714,7 @@ export class AcpConnection implements AgentConnection {
           // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
           const fullAccess = access?.full === true || access?.pending === FULL_ACCESS
           const autoMode = !fullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
+          const nativeAuto = autoMode && access?.managedAuto !== true
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
@@ -719,6 +724,7 @@ export class AcpConnection implements AgentConnection {
             : evaluateAgyPermission(asked, {
                 cwd,
                 autoMode,
+                nativeAuto,
                 allowed: this.autoAllowed.get(ctx.params.sessionId),
                 sessionGrants: agyGrants,
                 userAskRules,
@@ -1899,6 +1905,9 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.restarted(sessionId)
     const previousAccess = this.agy ? this.agyAccess.get(sessionId) : undefined
     const resumedConfig = this.config(response.configOptions, response.modes)
+    const nativeAuto = hasModeChoices(resumedConfig)
+      ? hasNativeAuto(resumedConfig)
+      : (previousAccess?.nativeAuto ?? false)
     const preserved = previousAccess
       ? mergePreservedConfig(
           previousAccess.rawMode !== null
@@ -1908,7 +1917,7 @@ export class AcpConnection implements AgentConnection {
         )
       : resumedConfig
     return {
-      config: this.opened(sessionId, cwd, options, preserved, full),
+      config: this.opened(sessionId, cwd, options, preserved, full, nativeAuto),
     }
   }
 
@@ -2582,8 +2591,9 @@ export class AcpConnection implements AgentConnection {
           const switched = await this.switchAccess(sessionId, access, value)
           if (switched) return switched
         }
-        // Managed Auto mode keeps the underlying agy process in default so Kettu evaluates every ask.
-        if (value === AUTO_MODE) {
+        // When agy does not natively expose Auto (e.g. enterprise/no-sandbox), fall back to
+        // Kettu-managed Auto by keeping the underlying agy process in default.
+        if (value === AUTO_MODE && !access.nativeAuto) {
           let base = access.config
           if (access.rawMode !== HELD_MODE) {
             base = await this.requestConfig(sessionId, MODE_OPTION, HELD_MODE)
@@ -2611,6 +2621,7 @@ export class AcpConnection implements AgentConnection {
         if (pendingSync) await pendingSync
         return config
       }
+      if (hasModeChoices(config)) access.nativeAuto = hasNativeAuto(config)
       access.rawMode = currentMode(config) ?? access.rawMode
       const nextBase =
         optionId === MODE_OPTION ? mergePreservedConfig(access.config, config) : config
@@ -2674,6 +2685,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions,
     config: ConfigOption[],
     full = false,
+    nativeAuto = hasNativeAuto(config),
   ): ConfigOption[] {
     if (!this.agy) return config
     const rawMode = currentMode(config)
@@ -2683,6 +2695,7 @@ export class AcpConnection implements AgentConnection {
       cwd,
       options,
       full,
+      nativeAuto,
       managedAuto: false,
       rawMode,
       config: shown,
@@ -2709,6 +2722,9 @@ export class AcpConnection implements AgentConnection {
           keptMode !== null && !access.full ? withModeValue(preserved, keptMode) : preserved
         patch.changes.config = this.formatAgyConfig(stabilized, access, pending)
         continue
+      }
+      if (hasModeChoices(patch.changes.config)) {
+        access.nativeAuto = hasNativeAuto(patch.changes.config)
       }
       access.rawMode = currentMode(patch.changes.config) ?? access.rawMode
       access.config = this.formatAgyConfig(patch.changes.config, access, pending)
@@ -2912,6 +2928,7 @@ export class AcpConnection implements AgentConnection {
   ): Promise<ConfigOption[]> {
     const before = {
       full: access.full,
+      nativeAuto: access.nativeAuto,
       managedAuto: access.managedAuto,
       rawMode: access.rawMode,
       config: this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access),
@@ -2956,6 +2973,7 @@ export class AcpConnection implements AgentConnection {
           )
         } catch {
           access.full = before.full
+          access.nativeAuto = before.nativeAuto
           access.managedAuto = before.managedAuto
           access.rawMode = before.rawMode
           access.config = before.config
@@ -3018,13 +3036,15 @@ export class AcpConnection implements AgentConnection {
       }
       throw new AgentRequestError('closed', 'The session was closed')
     }
-    const managedAuto = !full && mode === AUTO_MODE
     access.full = full
-    access.managedAuto = managedAuto
     this.subagents?.restarted(sessionId)
     this.readPlan(response._meta)
     this.allowWithoutAsking(sessionId, access.options)
     let config = this.config(response.configOptions, response.modes)
+    const nativeAuto = hasModeChoices(config) ? hasNativeAuto(config) : access.nativeAuto
+    access.nativeAuto = nativeAuto
+    const managedAuto = !full && mode === AUTO_MODE && !nativeAuto
+    access.managedAuto = managedAuto
     const omitted = restoreOrder(values)
       .filter((option) => !config.some((candidate) => candidate.id === option.id))
       .map((option) => option.id)

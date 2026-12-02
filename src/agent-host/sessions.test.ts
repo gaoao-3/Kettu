@@ -4064,13 +4064,14 @@ describe('SessionManager.setConfigOption serialization', () => {
         'dangerously-skip-permissions',
       )
 
-      // A subsequent full-access restart via resumeAgy also keeps model and thought_level.
+      // A subsequent full-access restart via resumeAgy also keeps model, thought_level, and passes native mode=auto.
       sent.length = 0
       await sessions.setConfigOption(created.id, 'mode', 'auto')
       expect(sent.map((item) => item.method)).toEqual([
         'resume',
         'set model=gemini-4-hydrogen',
         'set thought_level=medium',
+        'set mode=auto',
       ])
       const afterAuto = await sessions.snapshot(created.id)
       expect(afterAuto?.session.config.find((o) => o.id === 'model')?.value).toBe(
