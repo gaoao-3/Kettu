@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { CHECKSUMS_ENV, DOWNLOADS, RELEASES, update, type UpdateDeps } from './update'
+import {
+  CHECKSUMS_ENV,
+  DOWNLOADS,
+  FORK_BUNDLE_FILE,
+  FORK_INSTALL_SCRIPT,
+  FORK_RELEASES,
+  isForkVersion,
+  isNewer,
+  RELEASES,
+  releaseSources,
+  releaseVersion,
+  shellForScript,
+  update,
+  type UpdateDeps,
+} from './update'
 import { CHECKSUMS, INSTALL_SCRIPT } from './signed-release'
 import { keyPair, releasesFetch, signedFiles, type TestPlace } from './testing/releases'
 
@@ -104,5 +118,52 @@ describe('kettu update', () => {
     const t = run({ [DOWNLOADS]: place(signed()) }, [DOWNLOADS], { service: false })
     await t.done
     expect(t.installs[0]?.args).toEqual(['--version', '0.2.0', '--no-service'])
+  })
+
+  it('compares semver and -fluid fork suffixes without NaN failures', () => {
+    expect(isForkVersion('0.1.44-fluid1')).toBe(true)
+    expect(isForkVersion('0.1.44')).toBe(false)
+    expect(releaseVersion('https://github.com/gaoao-3/Kettu/releases/tag/v0.1.44-fluid2')).toBe(
+      '0.1.44-fluid2',
+    )
+    expect(isNewer('0.1.44-fluid1', '0.1.43-fluid1')).toBe(true)
+    expect(isNewer('0.1.44-fluid2', '0.1.44-fluid1')).toBe(true)
+    expect(isNewer('0.1.44-fluid10', '0.1.44-fluid2')).toBe(true)
+    expect(isNewer('0.1.44', '0.1.43-fluid1')).toBe(true)
+    expect(isNewer('0.1.44-fluid1', '0.1.44-fluid1')).toBe(false)
+    expect(isNewer('0.1.43-fluid2', '0.1.44-fluid1')).toBe(false)
+    expect(releaseSources(undefined, '0.1.44-fluid1')).toEqual([FORK_RELEASES])
+    expect(releaseSources(undefined, '0.1.44')).toEqual([DOWNLOADS, RELEASES])
+    expect(shellForScript('#!/usr/bin/env bash\nset -euo pipefail\n')).toBe('bash')
+    expect(shellForScript('#!/bin/sh\necho ok\n')).toBe('/bin/sh')
+  })
+
+  it('updates -fluid fork builds from fork releases using install-fork-daemon.sh and SHA256SUMS', async () => {
+    const forkScript = `#!/usr/bin/env bash\necho updating ${FORK_BUNDLE_FILE}\n`
+    const forkSums = `${'c'.repeat(64)}  ${FORK_BUNDLE_FILE}\n`
+    const t = run(
+      {
+        [FORK_RELEASES]: place(
+          {
+            [`0.1.44-fluid2/${FORK_INSTALL_SCRIPT}`]: forkScript,
+            [`0.1.44-fluid2/SHA256SUMS.txt`]: forkSums,
+          },
+          '0.1.44-fluid2',
+        ),
+      },
+      [FORK_RELEASES],
+      {
+        version: '0.1.43-fluid1',
+        bundleDir: '/home/me/.local/share/kettu/versions/0.1.40/daemon',
+      },
+    )
+    await expect(t.done).resolves.toBe(0)
+    expect(t.installs).toEqual([
+      {
+        script: forkScript,
+        args: ['--release-url', `${FORK_RELEASES}/download/v0.1.44-fluid2`, '--version', '0.1.40'],
+        env: { [CHECKSUMS_ENV]: forkSums },
+      },
+    ])
   })
 })

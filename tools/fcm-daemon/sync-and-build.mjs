@@ -62,6 +62,8 @@ if (!skipTests) {
     'src/shared/remote/push.test.ts',
     'src/remote-host/notifications.test.ts',
     'src/remote-host/push-sender.test.ts',
+    'src/daemon/update.test.ts',
+    'src/daemon/remote-updater.test.ts',
   ])
 }
 

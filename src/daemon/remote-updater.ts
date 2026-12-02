@@ -21,17 +21,20 @@ import {
 } from '@shared/updates'
 import type { AdminUpdates } from '../main/host-admin'
 import { createLogger } from '../main/log'
-import type { SignedRelease } from './signed-release'
 import {
   CHECKSUMS_ENV,
   daemonUserAgent,
+  installArgsForRelease,
   installedVersions,
+  isForkVersion,
   isNewer,
   latestRelease,
   latestVersion,
   RELEASES,
   RELEASES_ENV,
   releaseSources,
+  shellForScript,
+  type VerifiedRelease,
 } from './update'
 
 const log = createLogger('daemon-updater')
@@ -82,13 +85,15 @@ export async function spawnDetachedInstallScript(
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-update-'))
   const file = path.join(dir, 'install.sh')
   await writeFile(file, script, { mode: 0o700 })
+  const runner = shellForScript(script)
   const child = spawn(
     '/bin/sh',
     [
       '-c',
-      'dir="$1"; shift; trap \'rm -rf "$dir"\' EXIT; /bin/sh "$dir/install.sh" "$@"',
+      'dir="$1"; runner="$2"; shift 2; trap \'rm -rf "$dir"\' EXIT; "$runner" "$dir/install.sh" "$@"',
       '_',
       dir,
+      runner,
       ...args,
     ],
     {
@@ -122,7 +127,7 @@ export class DaemonUpdater implements AdminUpdates {
   readonly supported: boolean
 
   private status: UpdateStatus
-  private verified: { version: string; release: SignedRelease } | null = null
+  private verified: { version: string; release: VerifiedRelease } | null = null
   private checkInFlight: Promise<UpdateStatus> | null = null
   private downloadToken = 0
   private idleTimer: ReturnType<typeof setInterval> | null = null
@@ -367,7 +372,8 @@ export class DaemonUpdater implements AdminUpdates {
 
   private sources(): string[] {
     const pinned = this.deps.env[RELEASES_ENV]?.trim()
-    if (pinned) return releaseSources(pinned)
+    if (pinned) return releaseSources(pinned, this.deps.version)
+    if (isForkVersion(this.deps.version)) return releaseSources(undefined, this.deps.version)
     const { cloudEnabled, source } = this.deps.releaseOptions()
     if (!cloudEnabled || source === 'github') return [RELEASES]
     return releaseSources(undefined)
@@ -526,7 +532,7 @@ export class DaemonUpdater implements AdminUpdates {
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
-    verified: { version: string; release: SignedRelease },
+    verified: { version: string; release: VerifiedRelease },
   ): Promise<void> {
     let work: DaemonBusyWork
     try {
@@ -567,7 +573,7 @@ export class DaemonUpdater implements AdminUpdates {
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
-    verified: { version: string; release: SignedRelease },
+    verified: { version: string; release: VerifiedRelease },
   ): void {
     const pollMs = this.deps.idlePollMs ?? IDLE_POLL_MS
     const poll = async (): Promise<void> => {
@@ -623,7 +629,7 @@ export class DaemonUpdater implements AdminUpdates {
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
-    verified: { version: string; release: SignedRelease },
+    verified: { version: string; release: VerifiedRelease },
   ): void {
     this.setStatus({
       ...this.status,
@@ -645,9 +651,18 @@ export class DaemonUpdater implements AdminUpdates {
         const runner =
           this.deps.runInstall ??
           ((script, args, env) => spawnDetachedInstallScript(script, args, env, this.deps.env))
-        await runner(verified.release.script, ['--version', verified.version], {
-          [CHECKSUMS_ENV]: verified.release.checksums,
-        })
+        await runner(
+          verified.release.script,
+          installArgsForRelease(
+            this.deps.bundleDir,
+            verified.version,
+            verified.release,
+            this.deps.service,
+          ),
+          {
+            [CHECKSUMS_ENV]: verified.release.checksums,
+          },
+        )
       } catch (error) {
         if (this.stopped || token !== this.downloadToken) return
         const message = error instanceof Error ? error.message : String(error)

@@ -69,7 +69,14 @@ import {
   type CommandResult,
   type ServiceDeps,
 } from './service'
-import { daemonUserAgent, RELEASES_ENV, releaseSources, update, UpdateError } from './update'
+import {
+  daemonUserAgent,
+  RELEASES_ENV,
+  releaseSources,
+  shellForScript,
+  update,
+  UpdateError,
+} from './update'
 
 const SUPPORTED: readonly NodeJS.Platform[] = ['darwin', 'linux']
 const START_WAIT_MS = 20_000
@@ -319,8 +326,9 @@ async function runInstallScript(
   try {
     const file = path.join(dir, 'install.sh')
     await writeFile(file, script)
+    const runner = shellForScript(script)
     return await new Promise<number>((resolve, reject) => {
-      spawn('/bin/sh', [file, ...args], { stdio: 'inherit', env: { ...process.env, ...env } })
+      spawn(runner, [file, ...args], { stdio: 'inherit', env: { ...process.env, ...env } })
         .once('error', reject)
         .once('exit', (code, signal) => resolve(code ?? (signal ? 128 : 1)))
     })
@@ -864,7 +872,7 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
       return update({
         version,
         bundleDir: __dirname,
-        releases: releaseSources(process.env[RELEASES_ENV]),
+        releases: releaseSources(process.env[RELEASES_ENV], version),
         userAgent: daemonUserAgent(version, process.platform, process.arch),
         fetch,
         service: await access(serviceFile(service)).then(

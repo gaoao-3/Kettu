@@ -355,13 +355,21 @@ function parts(row: Row): TokenParts {
   }
 }
 
-/** A price matches a row's model by its name, or by the name without a stored trailing date. */
+/** A price matches a row's model by its name, or without a trailing date or reasoning-effort suffix. */
 const PRICE_JOIN = `
   LEFT JOIN temp.prices AS p ON p.model = b.model
   LEFT JOIN temp.prices AS pd ON p.model IS NULL
     AND pd.model = CASE
       WHEN b.model GLOB '*-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
       THEN substr(b.model, 1, length(b.model) - 9)
+      WHEN b.model LIKE '%-extra-high' THEN substr(b.model, 1, length(b.model) - 11)
+      WHEN b.model LIKE '%-thinking' THEN substr(b.model, 1, length(b.model) - 9)
+      WHEN b.model LIKE '%-minimal' THEN substr(b.model, 1, length(b.model) - 8)
+      WHEN b.model LIKE '%-medium' THEN substr(b.model, 1, length(b.model) - 7)
+      WHEN b.model LIKE '%-xhigh' THEN substr(b.model, 1, length(b.model) - 6)
+      WHEN b.model LIKE '%-high' THEN substr(b.model, 1, length(b.model) - 5)
+      WHEN b.model LIKE '%-low' THEN substr(b.model, 1, length(b.model) - 4)
+      WHEN b.model LIKE '%-max' THEN substr(b.model, 1, length(b.model) - 4)
     END`
 const INPUT_PRICE = 'COALESCE(p.input, pd.input)'
 const OUTPUT_PRICE = 'COALESCE(p.output, pd.output)'

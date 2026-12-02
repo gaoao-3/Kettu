@@ -4,7 +4,14 @@ import type { UpdateInitiator, UpdateStatus } from '@shared/updates'
 import { DaemonUpdater, type DaemonBusyWork, type DaemonUpdaterDeps } from './remote-updater'
 import { CHECKSUMS, INSTALL_SCRIPT } from './signed-release'
 import { keyPair, releasesFetch, signedFiles, type TestPlace } from './testing/releases'
-import { CHECKSUMS_ENV, DOWNLOADS, RELEASES } from './update'
+import {
+  CHECKSUMS_ENV,
+  DOWNLOADS,
+  FORK_BUNDLE_FILE,
+  FORK_INSTALL_SCRIPT,
+  FORK_RELEASES,
+  RELEASES,
+} from './update'
 
 const release = keyPair()
 const SCRIPT = '#!/bin/sh\necho upgrading\n'
@@ -172,5 +179,39 @@ describe('DaemonUpdater', () => {
     expect(t.updater.getStatus().outcome?.code).toBe('download_failed')
     expect(t.installs).toHaveLength(0)
     warnSpy.mockRestore()
+  })
+
+  it('checks and upgrades -fluid fork daemons against fork releases instead of upstream', async () => {
+    const forkScript = `#!/usr/bin/env bash\necho updating ${FORK_BUNDLE_FILE}\n`
+    const forkSums = `${'d'.repeat(64)}  ${FORK_BUNDLE_FILE}\n`
+    const t = makeUpdater(
+      {
+        [FORK_RELEASES]: place(
+          {
+            [`0.1.44-fluid2/${FORK_INSTALL_SCRIPT}`]: forkScript,
+            [`0.1.44-fluid2/SHA256SUMS.txt`]: forkSums,
+          },
+          '0.1.44-fluid2',
+        ),
+      },
+      {
+        version: '0.1.43-fluid1',
+        bundleDir: '/home/me/.local/share/kettu/versions/0.1.40/daemon',
+      },
+    )
+    const checked = await t.updater.check()
+    expect(checked.state).toEqual({
+      kind: 'available',
+      version: '0.1.44-fluid2',
+      mode: 'install',
+    })
+
+    t.updater.startRemoteDownload(REMOTE_INITIATOR)
+    await waitFor(() => t.installs.length === 1)
+    expect(t.installs[0]).toEqual({
+      script: forkScript,
+      args: ['--release-url', `${FORK_RELEASES}/download/v0.1.44-fluid2`, '--version', '0.1.40'],
+      env: { [CHECKSUMS_ENV]: forkSums },
+    })
   })
 })

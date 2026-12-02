@@ -163,7 +163,11 @@ if [[ -n "$LOCAL_BUNDLE" ]]; then
 else
   log "Downloading full fork daemon bundle from $RELEASE_BASE..."
   curl -fsSL "$RELEASE_BASE/kettu-daemon-bundle.tar.gz" -o "$BUNDLE_TAR"
-  curl -fsSL "$RELEASE_BASE/SHA256SUMS.txt" -o "$TMP_DIR/SHA256SUMS.txt"
+  if [[ -n "${KETTU_CHECKSUMS:-}" ]]; then
+    printf '%s\n' "$KETTU_CHECKSUMS" > "$TMP_DIR/SHA256SUMS.txt"
+  else
+    curl -fsSL "$RELEASE_BASE/SHA256SUMS.txt" -o "$TMP_DIR/SHA256SUMS.txt"
+  fi
   EXPECTED_SHA="$(awk '$2 == "kettu-daemon-bundle.tar.gz" {print $1; exit}' "$TMP_DIR/SHA256SUMS.txt")"
   ACTUAL_SHA="$(sha256_file "$BUNDLE_TAR")"
   if [[ -z "$EXPECTED_SHA" || "$EXPECTED_SHA" != "$ACTUAL_SHA" ]]; then

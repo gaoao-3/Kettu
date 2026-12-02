@@ -70,10 +70,14 @@ describe("the usage database's upgrade to version 3", () => {
 describe('priceFor variant matching', () => {
   it('strips reasoning effort and routing suffixes and falls back to -preview', () => {
     expect(priceFor('gemini-4-argon-high')).toEqual(priceFor('gemini-4-argon'))
+    expect(priceFor('gemini-4-neon-high')).toEqual(priceFor('gemini-4-neon'))
+    expect(priceFor('gemini-4-neon')).not.toBeNull()
     expect(priceFor('claude-opus-5-5-max')).toEqual(priceFor('claude-opus-5-5'))
     expect(priceFor('gemini-3.8-flash-n')).toEqual(priceFor('gemini-3.8-flash'))
     expect(priceFor('gemini-3.7-flash-tiered')).toEqual(priceFor('gemini-3.7-flash'))
-    expect(priceFor('gemini-3-flash-a')).toEqual(priceFor('gemini-3-flash-preview'))
+    expect(priceFor('gemini-3-flash-a')).toEqual(
+      priceFor('gemini-3-flash') ?? priceFor('gemini-3-flash-preview'),
+    )
     expect(priceFor('non-existent-model-xyz')).toBeNull()
   })
 })
