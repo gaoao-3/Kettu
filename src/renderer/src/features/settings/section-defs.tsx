@@ -50,6 +50,10 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings, openSettingsItem } from '@renderer/stores/view'
+import {
+  CheckAllUpdatesButton,
+  FleetUpdateCard,
+} from '@renderer/features/updates/fleet-update-card'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
@@ -91,7 +95,7 @@ import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
-import { GroupNote } from './rows'
+import { GroupNote, PageHeader } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
 import { BringSignInsRow, BroughtMoreRow, BroughtSiteRow } from './sign-ins-rows'
 import { HostPage } from './host-page'
@@ -105,6 +109,7 @@ import {
 import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
+  AutoUpdateSshDaemonsSwitch,
   HostRow,
   HostsLoading,
   HostsNote,
@@ -156,9 +161,11 @@ import {
   GeneralSwitch,
   GuidedQuestions,
   LightModelChoice,
+  ThinkingTranslationModelChoice,
   GhTool,
   GitTool,
   Language,
+  NewSessionBoard,
   NewSessionListChoice,
   NotificationPreview,
   NotificationSwitch,
@@ -309,6 +316,14 @@ export function useGeneralSection(): SectionDef {
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
       },
       {
+        id: 'thinking-translation-model',
+        setting: 'general.thinking-translation-model',
+        group: sessions,
+        render: () => (
+          <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+        ),
+      },
+      {
         id: 'background',
         setting: 'general.background',
         group: sessions,
@@ -387,6 +402,7 @@ export function useGeneralSection(): SectionDef {
 
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const board = group('board', t('conversation.groups.board'))
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -396,8 +412,14 @@ export function useConversationSection(): SectionDef {
       {
         id: 'board-placement',
         setting: 'conversation.board-placement',
-        group: group('board', t('conversation.groups.board')),
+        group: board,
         render: () => <BoardPlacement />,
+      },
+      {
+        id: 'new-session-board',
+        setting: 'conversation.new-session-board',
+        group: board,
+        render: () => <NewSessionBoard />,
       },
       {
         id: 'guided-questions',
@@ -1351,8 +1373,14 @@ function useDesktopHostsSection(): SectionDef {
   useEffect(() => {
     void loadHosts()
   }, [])
+  const hasRemoteHosts = (status?.hosts?.length ?? 0) > 0
   const list = group('hosts', t('sections.hosts'), {
-    actions: <AddHostButton />,
+    actions: (
+      <>
+        {hasRemoteHosts && <CheckAllUpdatesButton />}
+        <AddHostButton />
+      </>
+    ),
     note: <HostsNote />,
   })
   const hosts = status?.hosts
@@ -1417,6 +1445,13 @@ function useDesktopHostsSection(): SectionDef {
       render: () => <HostsLoading />,
     })
   }
+  const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
+  rows.push({
+    id: 'auto-update-ssh-daemons',
+    setting: 'hosts.auto-update-ssh-daemons',
+    group: sshUpdates,
+    render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
+  })
   const relayNodes = status?.relayNodes
   if (relayNodes && (relayNodes.official.length > 0 || relayNodes.own.length > 0)) {
     const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'), {
@@ -1490,6 +1525,14 @@ function useDesktopHostsSection(): SectionDef {
     title: t('sections.hosts'),
     description: t('pages.hosts'),
     icon: ServerStack02Icon,
+    hero: (
+      <>
+        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+          {t('pages.hosts')}
+        </PageHeader>
+        <FleetUpdateCard />
+      </>
+    ),
     rows,
     itemPage: (id: string) => <HostPage id={id} />,
   }

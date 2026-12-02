@@ -280,12 +280,13 @@ export async function createSession(
     setDraftArtifactAttachments(NEW_SESSION_DRAFT, [])
   }
   try {
+    const language = i18n.language || undefined
     const createParams = {
       agentId,
       projectPath,
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
-      ...(prompt !== null ? { prompt } : {}),
+      ...(prompt !== null ? { prompt, ...(language ? { language } : {}) } : {}),
       ...(preparedId ? { preparedId } : {}),
       ...(worktree ? { worktree } : {}),
       ...(role ? { role } : {}),
@@ -312,7 +313,7 @@ export async function createSession(
       if (showCreatedSession(current.paneId, summary.id, summary.projectPath)) {
         if (projectPath !== null) void assignTerminals(projectPath, summary.id)
       } else {
-        openSession(summary.id, summary.projectPath)
+        openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
       }
     }
   } catch (error) {
@@ -541,7 +542,7 @@ export async function forkSession(
     throw error
   }
   useSessionsStore.getState().upsert(summary)
-  openSession(summary.id, summary.projectPath)
+  openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
 }
 
 export function cancelPendingSession(): void {
@@ -653,9 +654,7 @@ export async function unarchiveProject(path: string): Promise<void> {
   await useProjectsStore.getState().unarchive(path)
 }
 
-export async function markSessionUnread(sessionId: string, unread: boolean): Promise<void> {
-  await host('sessions.markUnread', { sessionId, unread })
-}
+export { markSessionUnread, markSessionsRead } from '@renderer/stores/sessions'
 
 /** A null or empty title goes back to the agent's. */
 export async function renameSession(sessionId: string, title: string | null): Promise<void> {

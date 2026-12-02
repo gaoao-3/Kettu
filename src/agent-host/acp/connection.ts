@@ -48,6 +48,7 @@ import {
   type ForkPoint,
   type ListedSession,
   type McpServer,
+  type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
@@ -156,7 +157,12 @@ import {
   resolveAgyAppDataDir,
   SESSION_ARGS_META,
 } from './agy-store'
-import { PromptChain, steersAgy, type ChainAnswer } from './agy-steering'
+import {
+  AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
+  AgyNotFoundRetryState,
+  isAgyTransientNotFound,
+} from './agy-not-found-retry'
+import { addModels, PromptChain, steersAgy, type ChainAnswer } from './agy-steering'
 import {
   agyAutoAllowed,
   agyPlanUpdate,
@@ -280,6 +286,10 @@ export interface AcpOptions {
   agyWaitFallbackMs?: number
   /** Optional transcript-flush retry delays (ms) for agy background-wait detection, injectable for tests. */
   agyWaitRetryDelaysMs?: readonly number[]
+  /** Optional backoff delays (ms) for transient agy HTTP 404 retries, injectable for tests. */
+  agyNotFoundRetryDelaysMs?: readonly number[]
+  /** Optional total transient agy HTTP 404 retry cap per turn, injectable for tests. */
+  agyNotFoundMaxRetriesPerTurn?: number
   /** Optional resolver for which agy `app_data_dir` owns a session, injectable for tests. */
   agyAppDataDir?: (sessionId: string) => Promise<string | null>
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
@@ -585,8 +595,8 @@ export class AcpConnection implements AgentConnection {
   /** The sign-in each `authenticate` in flight runs for, by its JSON-RPC id as a string. */
   private readonly signInRequests = new Map<string, SignInClient>()
   private readonly openAsks = new OpenAsks()
-  /** Sessions with a prompt in flight. */
-  private readonly prompting = new Set<string>()
+  /** Active prompt token per session, so a late exit of a closed session's prompt never clears or blocks a reopened session. */
+  private readonly prompting = new Map<string, symbol>()
   /** The tokens of the model calls of each prompt in flight, as its message chunks carried them. */
   private readonly chunkUsage = new Map<string, TokenTotals>()
   /** goose's model calls of each prompt in flight, from its own notifications, by message id. */
@@ -598,9 +608,8 @@ export class AcpConnection implements AgentConnection {
   /** agy offers full access, once `initialize` has answered. */
   private fullAccess = false
 
-  offersFullAccess(): boolean {
-    return this.fullAccess
-  }
+  /** Exposed only for Antigravity connections, where full access depends on the router flag. */
+  readonly offersFullAccess?: () => boolean
   /** The session router accepts per-session `--app-data-dir` routing, once `initialize` answered. */
   private agyAppDataDirRouting = false
   /** Resolved `app_data_dir` for loaded/resumed agy sessions (e.g. `'antigravity'` for IDE). */
@@ -639,8 +648,10 @@ export class AcpConnection implements AgentConnection {
   private agyWait: AgyBackgroundWait | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
-  /** Trailing inline warning notice emitted during the current agy prompt, if no work followed it. */
-  private readonly agyTurnNotice = new Map<string, { id: string; message: string }>()
+  /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
+  private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
+  /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
+  private readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
   /** agy sessions resumed right after Kettu's own clean idle release, cleared after the first prompt. */
   private readonly agyCleanResumes = new Set<string>()
   /** Suppressed restart session_message ids per session for the active clean-resume window. */
@@ -894,6 +905,7 @@ export class AcpConnection implements AgentConnection {
           platform,
           ...(hooks.home ? { home: hooks.home } : {}),
         })
+      this.offersFullAccess = () => this.fullAccess
       this.readContext = async (sessionId) => {
         const win = this.agyWindows.get(sessionId)
         while (win?.maxGenPromise) await win.maxGenPromise
@@ -1208,6 +1220,15 @@ export class AcpConnection implements AgentConnection {
       const inlineWarning = parseAgyInlineWarning(update.content.text)
       if (inlineWarning !== null) {
         this.flushAgySuggestionBoundary(sessionId, target, false)
+        const suppressForRetry =
+          !replaying &&
+          this.prompting.has(sessionId) &&
+          isAgyTransientNotFound(inlineWarning) &&
+          (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)
+        if (suppressForRetry) {
+          this.agyTurnNotice.set(sessionId, { id: null, message: inlineWarning })
+          return
+        }
         const ctx = target.context()
         const id = ctx.nextId()
         const out: MapperOutput = { patches: [], effects: [] }
@@ -1222,7 +1243,10 @@ export class AcpConnection implements AgentConnection {
         if (!replaying) this.agyTurnNotice.set(sessionId, { id, message: inlineWarning })
         return
       }
-      if (!replaying && update.content.text !== '') this.agyTurnNotice.delete(sessionId)
+      if (!replaying && update.content.text !== '') {
+        this.agyTurnNotice.delete(sessionId)
+        this.agyNotFoundRetry.get(sessionId)?.noteProgress()
+      }
       const state = this.agySuggestionOf(sessionId)
       const nextMessageId = update.messageId ?? null
       if (state.messageId !== null && nextMessageId !== null && state.messageId !== nextMessageId) {
@@ -1242,6 +1266,7 @@ export class AcpConnection implements AgentConnection {
     }
     if (!target.context().replaying && AGY_PROGRESS_UPDATES.has(update.sessionUpdate)) {
       this.agyTurnNotice.delete(sessionId)
+      this.agyNotFoundRetry.get(sessionId)?.noteProgress()
     }
     if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
@@ -1257,7 +1282,12 @@ export class AcpConnection implements AgentConnection {
     if (target) {
       this.notePlanWrite(sessionId, update)
       const replaying = target.context().replaying
-      this.agyWait?.onUpdate(sessionId, update, replaying)
+      const isAgyWarning =
+        this.agy &&
+        update.sessionUpdate === 'agent_message_chunk' &&
+        update.content.type === 'text' &&
+        parseAgyInlineWarning(update.content.text) !== null
+      if (!isAgyWarning) this.agyWait?.onUpdate(sessionId, update, replaying)
       this.applyUpdate(sessionId, update, target)
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
@@ -1353,6 +1383,9 @@ export class AcpConnection implements AgentConnection {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
     this.pending.delete(sessionId)
+    this.prompting.delete(sessionId)
+    const access = this.agyAccess.get(sessionId)
+    if (access) access.pending = null
     this.agyPlans.delete(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
@@ -1387,12 +1420,15 @@ export class AcpConnection implements AgentConnection {
 
   close(): void {
     this.configQueues.clear()
+    this.prompting.clear()
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
     this.agyMetrics?.stop()
     this.agyWait?.stop()
     this.agyWindows.clear()
     this.agySuggestions.clear()
+    for (const retry of this.agyNotFoundRetry.values()) retry.close()
+    this.agyNotFoundRetry.clear()
     this.agyCleanResumes.clear()
     this.agySuppressedMessages.clear()
     this.connection.close()
@@ -1537,6 +1573,9 @@ export class AcpConnection implements AgentConnection {
                 const target = this.targets.get(parentId)
                 if (commands && target && commands.onSenderEvent(childId, Date.now())) {
                   this.showCommands(target, commands)
+                  if (!this.prompting.has(parentId) && !this.runsCommands(parentId)) {
+                    void this.switchPending(parentId)
+                  }
                 }
               },
               log: (level, message) => this.hooks.log(level, message),
@@ -1931,6 +1970,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   private forgetSession(sessionId: string): void {
+    this.prompting.delete(sessionId)
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
     this.agyWindows.delete(sessionId)
@@ -1947,6 +1987,8 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
+    this.agyNotFoundRetry.get(sessionId)?.close()
+    this.agyNotFoundRetry.delete(sessionId)
     this.clearAgyCleanResume(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1995,7 +2037,15 @@ export class AcpConnection implements AgentConnection {
       state.hadReplyText = false
       state.isCompact = sentCompact(prompt)
     }
-    this.prompting.add(sessionId)
+    const promptToken = Symbol('prompt')
+    this.prompting.set(sessionId, promptToken)
+    const agyRetry = this.agy
+      ? new AgyNotFoundRetryState(
+          this.hooks.agyNotFoundRetryDelaysMs,
+          this.hooks.agyNotFoundMaxRetriesPerTurn,
+        )
+      : null
+    if (agyRetry) this.agyNotFoundRetry.set(sessionId, agyRetry)
     this.agyWait?.onPromptStart(
       sessionId,
       this.targets.get(sessionId)?.context().thread.session.usage?.used ?? null,
@@ -2004,65 +2054,176 @@ export class AcpConnection implements AgentConnection {
     this.gooseCalls.delete(sessionId)
     let answer: ChainAnswer | null = null
     let markerSuggestion: PromptResult['markerSuggestion']
-    let chunked: TokenTotals | null
-    let called: TokenTotals | null
+    let chunked: TokenTotals | null = null
+    let called: TokenTotals | null = null
     let failed = false
+    let totalTokens: TokenTotals | null = null
+    let totalModels: ModelTokens[] = []
+    let nextPrompt: readonly PromptBlock[] = prompt
+    const resetForAgyRetry = (): void => {
+      this.agyTurnNotice.delete(sessionId)
+      const state = this.agySuggestionOf(sessionId)
+      state.stripper.reset()
+      state.messageId = null
+      state.pendingMarker = null
+    }
     try {
       await this.agyMetrics?.preparePrompt(sessionId)
-      const sent = this.sendPrompt(sessionId, prompt)
-      if (this.agy && steersAgy(this.version)) {
-        const chain = new PromptChain(sent)
-        this.chains.set(sessionId, chain)
+      for (;;) {
+        let attempt: ChainAnswer
         try {
-          answer = await chain.settle()
-        } finally {
-          if (this.chains.get(sessionId) === chain) this.chains.delete(sessionId)
+          const sent = this.sendPrompt(sessionId, nextPrompt)
+          if (this.agy && steersAgy(this.version)) {
+            const chain = new PromptChain(sent)
+            this.chains.set(sessionId, chain)
+            try {
+              attempt = await chain.settle()
+            } finally {
+              if (this.chains.get(sessionId) === chain) this.chains.delete(sessionId)
+            }
+          } else {
+            const response = await sent
+            attempt = {
+              response,
+              tokens: mapTokenTotals(response.usage),
+              models: mapModelUsage(response._meta),
+            }
+          }
+        } catch (attemptError) {
+          const currentPrompt = this.prompting.get(sessionId) === promptToken
+          if (
+            this.agy &&
+            agyRetry &&
+            currentPrompt &&
+            !this.isClosed &&
+            attemptError instanceof Error &&
+            isAgyTransientNotFound(attemptError.message)
+          ) {
+            const delay = agyRetry.nextDelayMs()
+            if (delay !== null) {
+              this.hooks.log(
+                'warn',
+                `agy session ${sessionId}: transient 404 (${attemptError.message}), retrying in ${delay}ms`,
+              )
+              this.agyWait?.onSteered(sessionId)
+              const proceed = await agyRetry.wait(delay)
+              if (!proceed) {
+                if (agyRetry.cancelled) {
+                  answer = {
+                    response: { stopReason: 'cancelled' },
+                    tokens: totalTokens,
+                    models: totalModels,
+                  }
+                  break
+                }
+                throw attemptError
+              }
+              if (this.isClosed || this.prompting.get(sessionId) !== promptToken) {
+                throw attemptError
+              }
+              resetForAgyRetry()
+              nextPrompt = [{ type: 'text', text: AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT }]
+              continue
+            }
+          }
+          throw attemptError
         }
-      } else {
-        const response = await sent
-        answer = {
-          response,
-          tokens: mapTokenTotals(response.usage),
-          models: mapModelUsage(response._meta),
+        if (attempt.tokens) totalTokens = addTokenTotals(totalTokens, attempt.tokens)
+        if (attempt.models.length > 0) totalModels = addModels(totalModels, attempt.models)
+        const resolvedStop = isStopReason(attempt.response.stopReason)
+          ? attempt.response.stopReason
+          : 'end_turn'
+        const currentPrompt = this.prompting.get(sessionId) === promptToken
+        const trailingNotice =
+          this.agy && currentPrompt ? (this.agyTurnNotice.get(sessionId) ?? null) : null
+        if (currentPrompt) this.agyTurnNotice.delete(sessionId)
+        if (resolvedStop === 'end_turn' && trailingNotice) {
+          if (agyRetry && !this.isClosed && isAgyTransientNotFound(trailingNotice.message)) {
+            const delay = agyRetry.nextDelayMs()
+            if (delay !== null) {
+              this.hooks.log(
+                'warn',
+                `agy session ${sessionId}: transient 404 (${trailingNotice.message}), retrying in ${delay}ms`,
+              )
+              this.agyWait?.onSteered(sessionId)
+              const proceed = await agyRetry.wait(delay)
+              if (!proceed) {
+                if (agyRetry.cancelled) {
+                  answer = {
+                    response: { ...attempt.response, stopReason: 'cancelled' },
+                    tokens: totalTokens,
+                    models: totalModels,
+                  }
+                  break
+                }
+                throw new AgentRequestError(
+                  'agent_error',
+                  trailingNotice.message,
+                  null,
+                  undefined,
+                  trailingNotice.id ?? undefined,
+                )
+              }
+              if (this.isClosed || this.prompting.get(sessionId) !== promptToken) {
+                throw new AgentRequestError(
+                  'agent_error',
+                  trailingNotice.message,
+                  null,
+                  undefined,
+                  trailingNotice.id ?? undefined,
+                )
+              }
+              resetForAgyRetry()
+              nextPrompt = [{ type: 'text', text: AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT }]
+              continue
+            }
+          }
+          this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+          throw new AgentRequestError(
+            'agent_error',
+            trailingNotice.message,
+            null,
+            undefined,
+            trailingNotice.id ?? undefined,
+          )
         }
-      }
-      const resolvedStop = isStopReason(answer.response.stopReason)
-        ? answer.response.stopReason
-        : 'end_turn'
-      const trailingNotice = this.agy ? (this.agyTurnNotice.get(sessionId) ?? null) : null
-      this.agyTurnNotice.delete(sessionId)
-      if (resolvedStop === 'end_turn' && trailingNotice) {
-        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
-        throw new AgentRequestError(
-          'agent_error',
-          trailingNotice.message,
-          null,
-          undefined,
-          trailingNotice.id,
-        )
-      }
-      if (resolvedStop === 'end_turn') {
-        markerSuggestion = this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'end')
-      } else {
-        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+        answer = { response: attempt.response, tokens: totalTokens, models: totalModels }
+        if (currentPrompt) {
+          if (resolvedStop === 'end_turn') {
+            markerSuggestion = this.finishAgySuggestion(
+              sessionId,
+              this.targets.get(sessionId),
+              'end',
+            )
+          } else {
+            this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+          }
+        }
+        break
       }
     } catch (error) {
       failed = true
-      this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+      if (this.prompting.get(sessionId) === promptToken) {
+        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+      }
       throw error
     } finally {
-      this.agyTurnNotice.delete(sessionId)
-      this.clearAgyCleanResume(sessionId)
-      this.prompting.delete(sessionId)
-      this.agyWait?.onPromptEnd(sessionId)
-      chunked = this.chunkUsage.get(sessionId) ?? null
-      this.chunkUsage.delete(sessionId)
-      called = this.gooseCalls.get(sessionId)?.tokens ?? null
-      this.gooseCalls.delete(sessionId)
-      const aborted = failed || answer?.response.stopReason === 'cancelled'
-      this.carryCommands(sessionId, aborted)
-      this.subagents?.turnEnded(sessionId)
-      await this.switchPending(sessionId)
+      if (this.prompting.get(sessionId) === promptToken) {
+        this.agyTurnNotice.delete(sessionId)
+        this.agyNotFoundRetry.get(sessionId)?.close()
+        this.agyNotFoundRetry.delete(sessionId)
+        this.clearAgyCleanResume(sessionId)
+        this.prompting.delete(sessionId)
+        this.agyWait?.onPromptEnd(sessionId)
+        chunked = this.chunkUsage.get(sessionId) ?? null
+        this.chunkUsage.delete(sessionId)
+        called = this.gooseCalls.get(sessionId)?.tokens ?? null
+        this.gooseCalls.delete(sessionId)
+        const aborted = failed || answer?.response.stopReason === 'cancelled'
+        this.carryCommands(sessionId, aborted)
+        this.subagents?.turnEnded(sessionId)
+        await this.switchPending(sessionId, { aborted })
+      }
     }
     const { response, tokens, models } = answer!
     const result: PromptResult = {
@@ -2100,6 +2261,9 @@ export class AcpConnection implements AgentConnection {
       const commands = this.agyCommands.get(sessionId)
       if (commands?.onSenderEvent(update.senderSessionId, Date.now())) {
         this.showCommands(target, commands)
+        if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+          void this.switchPending(sessionId)
+        }
       }
       return
     }
@@ -2337,6 +2501,7 @@ export class AcpConnection implements AgentConnection {
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
       if (outcome === 'injected') {
         this.agyTurnNotice.delete(sessionId)
+        this.agyNotFoundRetry.get(sessionId)?.noteProgress()
         this.agyWait?.onSteered(sessionId, before)
         const state = this.agySuggestions.get(sessionId)
         if (state && !sentCompact(prompt)) state.isCompact = false
@@ -2360,7 +2525,10 @@ export class AcpConnection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
-    if (this.agy) this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+    if (this.agy) {
+      this.agyNotFoundRetry.get(sessionId)?.cancel()
+      this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+    }
     await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))
   }
 
@@ -2641,7 +2809,7 @@ export class AcpConnection implements AgentConnection {
     if (this.prompting.has(sessionId) || this.runsCommands(sessionId)) {
       access.pending = mode
       access.config = this.formatAgyConfig(
-        access.config,
+        this.knownAgyConfig(sessionId, access),
         access,
         this.pendingState(sessionId, access),
       )
@@ -2655,13 +2823,31 @@ export class AcpConnection implements AgentConnection {
    * Executes a pending full-access switch once turns and background work finish, serialized behind
    * any in-flight config mutation so restarts snapshot settled config.
    */
-  private async switchPending(sessionId: string): Promise<void> {
+  private async switchPending(
+    sessionId: string,
+    options: { aborted?: boolean } = {},
+  ): Promise<void> {
     if (!this.agyAccess.get(sessionId)?.pending) return
     await this.serializeConfig(sessionId, async () => {
       const access = this.agyAccess.get(sessionId)
       const mode = access?.pending
       if (!access || !mode) return
+      if (this.isClosed || this.unregistered.has(sessionId)) {
+        access.pending = null
+        return
+      }
       if (this.prompting.has(sessionId) || this.runsCommands(sessionId)) {
+        // When a turn was aborted and persistent background work still blocks restart, clear the
+        // pending switch instead of stranding the session in an indefinite wait state.
+        if (options.aborted && !this.prompting.has(sessionId)) {
+          access.pending = null
+          access.config = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
+          this.targets.get(sessionId)?.apply({
+            patches: [{ op: 'session.update', changes: { config: access.config } }],
+            effects: [],
+          })
+          return
+        }
         const next = this.pendingState(sessionId, access)
         const prev = access.config.find((option) => option.id === MODE_OPTION)?.pending
         if (next && (prev?.wait !== next.wait || prev?.value !== next.value)) {
@@ -2675,7 +2861,7 @@ export class AcpConnection implements AgentConnection {
       }
       access.pending = null
       const full = mode === FULL_ACCESS
-      if (full === access.full || this.isClosed) return
+      if (full === access.full || this.isClosed || this.unregistered.has(sessionId)) return
       try {
         const config = await this.restartAgy(sessionId, access, full, mode)
         this.targets.get(sessionId)?.apply({
@@ -2708,7 +2894,8 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * 重启 agy 进程以进入或退出完全访问并恢复其余配置；重启期间推送 restarting 提示，失败时回滚。
+   * Restarts the agy process to enter or leave full access while preserving other config options,
+   * reporting restarting state in the meantime and rolling back on failure.
    */
   private async restartAgy(
     sessionId: string,
@@ -2744,6 +2931,14 @@ export class AcpConnection implements AgentConnection {
         return config
       })
       .catch(async (error: unknown) => {
+        if (
+          this.unregistered.has(sessionId) ||
+          this.agyAccess.get(sessionId) !== access ||
+          this.isClosed
+        ) {
+          access.switching = null
+          throw this.toError(error)
+        }
         try {
           access.config = await this.resumeAgy(
             sessionId,
@@ -2804,6 +2999,17 @@ export class AcpConnection implements AgentConnection {
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
       throw error
+    }
+    // If Kettu detached or closed this session while session/resume was in flight, tear down the
+    // newly spawned child instead of leaving an orphaned process behind.
+    if (this.unregistered.has(sessionId) || this.agyAccess.get(sessionId) !== access) {
+      this.clearAgyCleanResume(sessionId)
+      if (!this.isClosed) {
+        void this.connection.agent
+          .request(methods.agent.session.close, { sessionId })
+          .catch(() => {})
+      }
+      throw new AgentRequestError('closed', 'The session was closed')
     }
     const managedAuto = !full && mode === AUTO_MODE
     access.full = full

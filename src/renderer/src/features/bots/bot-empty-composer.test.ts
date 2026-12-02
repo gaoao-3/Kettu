@@ -193,6 +193,7 @@ vi.mock('@renderer/features/session/session-view', () => ({
 }))
 
 vi.mock('@renderer/features/shell/narrow', () => ({
+  useNarrowWindow: () => false,
   usePhoneWindow: () => false,
   isPhoneWindow: () => false,
 }))
@@ -640,6 +641,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     updatedAt: 1,
     roleMarkdown: '',
     status: 'idle',
+    unread: false,
     activeCount: 0,
     needsYouCount: 0,
     pendingHostCount: 0,

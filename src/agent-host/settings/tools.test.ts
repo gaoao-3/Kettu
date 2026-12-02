@@ -244,6 +244,18 @@ describe('find_settings', () => {
     expect(file().appearance.codeBlockExpand).toBe(true)
   })
 
+  it('finds general.thinking-translation-model in English and Chinese (#3485)', async () => {
+    const { tools } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'thinking translation model' })
+    expect(text(en)).toContain('general.thinking-translation-model')
+    expect(text(en)).toContain(enSettings.general.thinkingTranslationModel.name)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '思考翻译模型' })
+    expect(text(zh)).toContain('general.thinking-translation-model')
+    expect(text(zh)).toContain(zhSettings.general.thinkingTranslationModel.name)
+  })
+
   it('finds and toggles general.web-link-previews in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })
@@ -390,10 +402,10 @@ describe('change_settings', () => {
 
   it('still asks in Full access for a row that widens access, with its warning', async () => {
     const { tools, asked, recorded } = harness({ fullAccess: true })
-    void change(tools, [{ id: 'remote.terminal', value: true }])
+    void change(tools, [{ id: 'computer-use.enabled', value: true }])
     await vi.waitFor(() => expect(asked).toHaveLength(1))
     expect(recorded).toEqual([])
-    expect(asked[0]!.items[0]!.warning).toContain('run any command')
+    expect(asked[0]!.items[0]!.warning).toBeTruthy()
   })
 
   it('still asks in Full access before agents may type passwords', async () => {

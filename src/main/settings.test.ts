@@ -14,6 +14,7 @@ import {
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
   withoutAgent,
@@ -287,6 +288,120 @@ describe('the model of lightweight tasks', () => {
       general: { lightModel: { mode: 'session' } },
     })
     expect(hostSettings(settings, 'en').lightModel).toEqual({ mode: 'session' })
+  })
+})
+
+describe('the dedicated model for thinking translations (#3485)', () => {
+  const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' } as const
+
+  it('defaults to following the lightweight model and keeps a valid choice on load', async () => {
+    expect(DEFAULT_SETTINGS.general.thinkingTranslationModel).toEqual({ mode: 'follow' })
+    expect((await SettingsStore.load(dir)).get().general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+    for (const choice of [{ mode: 'follow' }, pinned]) {
+      await save({ version: 1, general: { thinkingTranslationModel: choice } })
+      expect((await SettingsStore.load(dir)).get().general.thinkingTranslationModel).toEqual(choice)
+    }
+  })
+
+  const bad = [
+    'follow',
+    null,
+    { mode: 'small' },
+    { mode: 'session' },
+    { mode: 'other' },
+    { mode: 'follow', agentId: 'codex' },
+    { mode: 'pinned', agentId: 'codex' },
+    { mode: 'pinned', agentId: 'not an agent', model: 'm' },
+    { mode: 'pinned', agentId: 'codex', model: ' ' },
+    { mode: 'pinned', agentId: 'codex', model: 'm\0' },
+    { mode: 'pinned', agentId: 'codex', model: 'm'.repeat(201) },
+    { ...pinned, extra: true },
+  ]
+
+  it('drops invalid values on load and rejects them in patches', async () => {
+    for (const choice of bad) {
+      await save({ version: 1, general: { thinkingTranslationModel: choice } })
+      expect((await SettingsStore.load(dir)).get().general.thinkingTranslationModel).toEqual({
+        mode: 'follow',
+      })
+      expect(() =>
+        validateSettingsPatch({ general: { thinkingTranslationModel: choice } }),
+      ).toThrow()
+    }
+  })
+
+  it('replaces whole in patches, syncs through hostSettings and falls back for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { thinkingTranslationModel: pinned } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.thinkingTranslationModel).toEqual(pinned)
+    expect(splitSettingsPatch({ general: { thinkingTranslationModel: pinned } })).toEqual({
+      host: { general: { thinkingTranslationModel: pinned } },
+      client: null,
+    })
+    expect(hostSettings(next, 'en').thinkingTranslationModel).toEqual(pinned)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.thinkingTranslationModel).toEqual(pinned)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.thinkingTranslationModel).toEqual(
+      pinned,
+    )
+
+    // Older hosts that omit thinkingTranslationModel fall back cleanly to follow.
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.thinkingTranslationModel
+    expect(withHostSettings(next, olderPart).general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+
+    const back = mergeSettings(
+      next,
+      validateSettingsPatch({ general: { thinkingTranslationModel: { mode: 'follow' } } }),
+    )
+    expect(back.general.thinkingTranslationModel).toEqual({ mode: 'follow' })
+  })
+
+  it('resets back to follow when the overridden agent is removed', () => {
+    const withDefaultPinned = mergeSettings(
+      mergeSettings(DEFAULT_SETTINGS, { agents: { codex: { enabled: true } } }),
+      { general: { thinkingTranslationModel: pinned } },
+    )
+    expect(withoutAgent(withDefaultPinned, 'codex').general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+
+    const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
+      id: 'codex~fast',
+      name: 'Fast Codex',
+      configDir: '/tmp/codex-fast',
+      created: true,
+    })
+    const withAddedPinned = mergeSettings(withAdded, {
+      general: {
+        thinkingTranslationModel: {
+          mode: 'pinned',
+          agentId: 'codex~fast',
+          model: 'gpt-5.5-mini',
+        },
+      },
+    })
+    expect(withoutAgent(withAddedPinned, 'codex~fast').general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+
+    // Removing an unrelated agent preserves the dedicated override.
+    const withOther = withAddedAgent(withAddedPinned, {
+      id: 'claude-code~alt',
+      name: 'Alt Claude',
+      configDir: '/tmp/claude-alt',
+      created: true,
+    })
+    expect(withoutAgent(withOther, 'claude-code~alt').general.thinkingTranslationModel).toEqual({
+      mode: 'pinned',
+      agentId: 'codex~fast',
+      model: 'gpt-5.5-mini',
+    })
   })
 })
 
@@ -1327,6 +1442,50 @@ describe('the relay a host uses', () => {
       'own:https://relay.example.com',
     )
   })
+
+  it('defaults remote.autoUpdateSshDaemons to false, validates booleans, persists, and stays client-only', async () => {
+    // Missing field in older settings.json defaults cleanly to false.
+    await save({ version: 1, remote: { relay: true } })
+    expect((await SettingsStore.load(dir)).get().remote.autoUpdateSshDaemons).toBe(false)
+
+    // Persists true and reloads cleanly.
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { autoUpdateSshDaemons: true } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().remote.autoUpdateSshDaemons).toBe(true)
+
+    // Invalid stored values fall back safely to false.
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, remote: { autoUpdateSshDaemons: bad } })
+      expect((await SettingsStore.load(dir)).get().remote.autoUpdateSshDaemons).toBe(false)
+    }
+
+    // Patch validation accepts booleans and rejects non-booleans.
+    const before = structuredClone(DEFAULT_SETTINGS)
+    const enabled = mergeSettings(
+      before,
+      validateSettingsPatch({ remote: { autoUpdateSshDaemons: true } }),
+    )
+    expect(enabled.remote.autoUpdateSshDaemons).toBe(true)
+    const disabled = mergeSettings(
+      enabled,
+      validateSettingsPatch({ remote: { autoUpdateSshDaemons: false } }),
+    )
+    expect(disabled.remote.autoUpdateSshDaemons).toBe(false)
+    for (const bad of ['true', 1, null, {}]) {
+      expect(() => validateSettingsPatch({ remote: { autoUpdateSshDaemons: bad } })).toThrow()
+    }
+
+    // Client-only boundary: omitted from hostSettingsPart, routed to client patch, preserved across host sync.
+    const patch = validateSettingsPatch({ remote: { autoUpdateSshDaemons: true } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(readOnlyHostKeys(patch as Record<string, unknown>)).toEqual([])
+    const hostPart = hostSettingsPart(enabled)
+    expect('autoUpdateSshDaemons' in hostPart.remote).toBe(false)
+    expect(withHostSettings(enabled, hostSettingsPart(before)).remote.autoUpdateSshDaemons).toBe(
+      true,
+    )
+  })
 })
 
 describe('sending while a turn is running', () => {
@@ -1631,7 +1790,7 @@ describe('host cloud setting exposure to paired devices', () => {
 })
 
 describe('host computerUse setting exposure to paired devices', () => {
-  it('includes computerUse in hostSettingsPart as read-only and defaults missing older parts safely', () => {
+  it('includes computerUse in hostSettingsPart as writable and defaults missing older parts safely', () => {
     const enabled = structuredClone(DEFAULT_SETTINGS)
     enabled.computerUse = {
       enabled: true,
@@ -1673,14 +1832,30 @@ describe('host computerUse setting exposure to paired devices', () => {
       stopShortcut: DEFAULT_SETTINGS.computerUse.stopShortcut,
     })
 
-    // Paired devices never treat computerUse as a writable host setting.
+    // 已配对主机允许远程读写 computerUse 设置
     expect(splitSettingsPatch({ computerUse: { enabled: true } })).toEqual({
-      host: null,
-      client: { computerUse: { enabled: true } },
+      host: { computerUse: { enabled: true } },
+      client: null,
     })
-    expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual(['computerUse'])
-    expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual(['computerUse'])
-    expect(readOnlyHostKeys({ computerUse: {} })).toEqual(['computerUse'])
+    expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: {} })).toEqual([])
+  })
+
+  it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-terminal-'))
+    try {
+      const legacy = structuredClone(DEFAULT_SETTINGS)
+      legacy.remote.terminal = false
+      await writeFile(join(dir, 'settings.json'), JSON.stringify(legacy))
+      const store = await SettingsStore.load(dir)
+      await store.flush()
+      expect(store.get().remote.terminal).toBe(true)
+      expect(terminalSettings(legacy).allowDevices).toBe(true)
+      expect(terminalSettings(store.get()).allowDevices).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -1757,6 +1932,7 @@ describe('host remote read-only vs writable setting split', () => {
       relay: true,
       relayRegions: ['gz-1', 'sh-1'],
       relayPreference: 'official:gz-1',
+      autoUpdateSshDaemons: true,
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
@@ -1780,6 +1956,7 @@ describe('host remote read-only vs writable setting split', () => {
       discoverable: false,
     })
     expect('relayPreference' in part.remote).toBe(false)
+    expect('autoUpdateSshDaemons' in part.remote).toBe(false)
 
     // Mutating the projected copy never mutates the host's settings file.
     part.remote.direct.addresses.push({ host: '10.0.0.9', port: 44444 })
@@ -1789,6 +1966,7 @@ describe('host remote read-only vs writable setting split', () => {
     expect(merged.remote).toEqual({
       ...file.remote,
       relayPreference: DEFAULT_SETTINGS.remote.relayPreference,
+      autoUpdateSshDaemons: DEFAULT_SETTINGS.remote.autoUpdateSshDaemons,
     })
   })
 
@@ -1836,7 +2014,7 @@ describe('host remote read-only vs writable setting split', () => {
 describe('thread auto-expand settings', () => {
   it('uses defaults and keeps valid stored values on load', async () => {
     const fresh = (await SettingsStore.load(dir)).get().thread
-    expect(fresh.autoExpandTools).toBe('failed')
+    expect(fresh.autoExpandTools).toBe('none')
     expect(fresh.autoExpandDepth).toBe('details')
     expect(fresh.thoughtExpand).toBe('collapsed')
 
@@ -1862,7 +2040,7 @@ describe('thread auto-expand settings', () => {
       },
     })
     const fallback = (await SettingsStore.load(dir)).get().thread
-    expect(fallback.autoExpandTools).toBe('failed')
+    expect(fallback.autoExpandTools).toBe('none')
     expect(fallback.autoExpandDepth).toBe('details')
     expect(fallback.thoughtExpand).toBe('collapsed')
   })
@@ -1870,27 +2048,27 @@ describe('thread auto-expand settings', () => {
   it('validates, merges, persists and keeps thread expand settings on the client', async () => {
     const patch = validateSettingsPatch({
       thread: {
-        autoExpandTools: 'none',
+        autoExpandTools: 'failed',
         autoExpandDepth: 'groups',
         thoughtExpand: 'expanded',
       },
     })
     expect(patch).toEqual({
       thread: {
-        autoExpandTools: 'none',
+        autoExpandTools: 'failed',
         autoExpandDepth: 'groups',
         thoughtExpand: 'expanded',
       },
     })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
     expect(next.thread).toMatchObject({
-      autoExpandTools: 'none',
+      autoExpandTools: 'failed',
       autoExpandDepth: 'groups',
       thoughtExpand: 'expanded',
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
     expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread).toMatchObject({
-      autoExpandTools: 'none',
+      autoExpandTools: 'failed',
       autoExpandDepth: 'groups',
       thoughtExpand: 'expanded',
     })
@@ -1899,7 +2077,7 @@ describe('thread auto-expand settings', () => {
     store.update(patch)
     await store.flush()
     expect((await SettingsStore.load(dir)).get().thread).toMatchObject({
-      autoExpandTools: 'none',
+      autoExpandTools: 'failed',
       autoExpandDepth: 'groups',
       thoughtExpand: 'expanded',
     })
@@ -1944,48 +2122,33 @@ describe('guided questions setting', () => {
   })
 })
 
-describe('Antigravity plan limits off-list setting', () => {
-  it('defaults to empty, loads leniently, validates patches, prunes removed agents, and syncs as host setting', async () => {
-    expect((await SettingsStore.load(dir)).get().usage.antigravityLimitsOff).toEqual([])
-
+describe('legacy Antigravity plan limits off-list setting', () => {
+  it('ignores retired usage.antigravityLimitsOff keys on load without errors and omits them from host sync', async () => {
     await save({
       version: 1,
       usage: {
-        antigravityLimitsOff: ['antigravity', 'antigravity~work', 'antigravity', 'bad id', 42],
+        fromComputer: true,
+        antigravityLimitsOff: ['antigravity', 'antigravity~work'],
       },
     })
-    expect((await SettingsStore.load(dir)).get().usage.antigravityLimitsOff).toEqual([
-      'antigravity',
-      'antigravity~work',
-    ])
-
-    const patch = validateSettingsPatch({
-      usage: { antigravityLimitsOff: ['antigravity~work'] },
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().usage).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
     })
-    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
-    const merged = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(merged.usage.antigravityLimitsOff).toEqual(['antigravity~work'])
-    expect(hostSettings(merged, 'en').usage.antigravityLimitsOff).toEqual(['antigravity~work'])
-    expect(
-      withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(merged)).usage.antigravityLimitsOff,
-    ).toEqual(['antigravity~work'])
+    expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
+    expect('antigravityLimitsOff' in hostSettings(loaded.get(), 'en').usage).toBe(false)
+    expect('antigravityLimitsOff' in hostSettingsPart(loaded.get()).usage).toBe(false)
 
-    // Older hosts without the field fall back to an empty list rather than undefined.
-    const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
-    delete legacyPart.usage.antigravityLimitsOff
-    expect(withHostSettings(merged, legacyPart).usage.antigravityLimitsOff).toEqual([])
-
-    const withAdded = withAddedAgent(merged, {
-      id: 'antigravity~work',
-      name: 'Work',
-      configDir: '/tmp/work',
-      created: true,
-    })
-    expect(withoutAgent(withAdded, 'antigravity~work').usage.antigravityLimitsOff).toEqual([])
-
-    for (const bad of ['antigravity', ['bad id'], ['antigravity', 'antigravity'], null]) {
-      expect(() => validateSettingsPatch({ usage: { antigravityLimitsOff: bad } })).toThrow()
-    }
+    // Older hosts that still send `antigravityLimitsOff` do not pollute the client's usage settings.
+    const legacyPart = {
+      ...hostSettingsPart(loaded.get()),
+      usage: { fromComputer: true, antigravityLimitsOff: ['antigravity'] },
+    } as Parameters<typeof withHostSettings>[1]
+    const merged = withHostSettings(DEFAULT_SETTINGS, legacyPart)
+    expect(merged.usage).toEqual({ fromComputer: true, sidebar: 'today', limits: 'used' })
+    expect('antigravityLimitsOff' in merged.usage).toBe(false)
   })
 })
 

@@ -28,13 +28,14 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   latestRound,
+  openStepSession,
   stepRowStatus,
   stepTitle,
   taskRowStatus,
 } from '@renderer/features/tasks/model'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
-import { joinBackground, rowStatus, type RowStatus } from './row-status'
+import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
 import {
   CancelTaskDialog,
   DeleteTaskDialog,
@@ -59,7 +60,7 @@ import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { sessionPullRequests } from './session-prs'
 import { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine } from './session-row'
 import { PullRequestsBadge } from './pr-badge'
-import { prefetchOutputs } from './use-outputs'
+import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 
 /** Ring segments grow in this long after a task starts, as its row takes its session's place. */
@@ -115,15 +116,24 @@ export const TaskRow = memo(function TaskRow({
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
-  const sessionIds = steps.flatMap((row) => row.step.sessionId ?? [])
+  const sessionIds = steps.flatMap((row) =>
+    !row.step.hostId && row.step.sessionId ? [row.step.sessionId] : [],
+  )
   const sessions = useSessionsStore(useShallow((s) => sessionIds.map((id) => s.byId[id])))
   const missing = sessionIds.filter((_, i) => !sessions[i]).join(',')
   useTaskSessions(task.id, missing, !away)
   const [cardOpen, setCardOpen] = useState(false)
+  const [cardMounted, setCardMounted] = useState(false)
+  if (cardOpen && !cardMounted) setCardMounted(true)
   const { view } = useTaskView(task.id, (expanded || cardOpen) && !away)
 
   const [moreOpen, setMoreOpen] = useState(false)
+  const [moreMounted, setMoreMounted] = useState(false)
+  if (moreOpen && !moreMounted) setMoreMounted(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
+  const [badgeOpen, setBadgeOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const variants = useMemo(() => rowVariants(task.id), [task.id])
@@ -136,6 +146,10 @@ export const TaskRow = memo(function TaskRow({
     origin && !flat && !expanded ? rowStatus(origin, true) : null,
   )
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
+  const hasBadges = prs.length > 0
+  const activeBadgeOpen = hasBadges && badgeOpen
+  const hasEndContent =
+    Boolean(showHost && hostName) || (!away && hasSessionIndicator(status, null))
   const folded = hasSteps && !expanded
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -205,12 +219,13 @@ export const TaskRow = memo(function TaskRow({
         <span className="ui-as-side__text" dir="auto">
           {task.title}
         </span>
-        {prs.length > 0 && (
+        {hasBadges && (
           <PullRequestsBadge
             prs={prs}
             sessionIdOf={(pr) => sessionByUrl.get(pr.url) ?? null}
             hostId={hostId}
             onOpen={() => setCardOpen(false)}
+            onPopupOpenChange={setBadgeOpen}
           />
         )}
         {progress && (
@@ -221,7 +236,7 @@ export const TaskRow = memo(function TaskRow({
             {t('progress', progress)}
           </span>
         )}
-        <RowEnd>
+        <RowEnd empty={!hasEndContent}>
           {showHost && hostName && (
             <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
               {hostName}
@@ -233,14 +248,15 @@ export const TaskRow = memo(function TaskRow({
     </button>
   )
 
-  const menuItems = (
-    <TaskMenuItems
-      task={task}
-      onRename={rename.menu.onRename}
-      onCancel={() => setCancelling(true)}
-      onDelete={() => setDeleting(true)}
-    />
-  )
+  const menuItems =
+    menuMounted || moreMounted ? (
+      <TaskMenuItems
+        task={task}
+        onRename={rename.menu.onRename}
+        onCancel={() => setCancelling(true)}
+        onDelete={() => setDeleting(true)}
+      />
+    ) : null
 
   return (
     <motion.li
@@ -255,6 +271,9 @@ export const TaskRow = memo(function TaskRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
+        data-has-tools={!rename.renaming ? '' : undefined}
+        data-has-badges={hasBadges ? '' : undefined}
+        data-badge-open={activeBadgeOpen ? '' : undefined}
       >
         {rename.renaming ? (
           <>
@@ -276,36 +295,49 @@ export const TaskRow = memo(function TaskRow({
           <>
             <ContextMenu
               onOpenChange={setMenuOpen}
-              onOpenChangeComplete={rename.menu.onOpenChangeComplete}
+              onOpenChangeComplete={(open) => {
+                if (!open) setMenuMounted(false)
+                rename.menu.onOpenChangeComplete(open)
+              }}
             >
               <HoverCard
                 open={cardOpen}
                 onOpenChange={(open) => setCardOpen(open && !badgeInUse(row.current))}
+                onOpenChangeComplete={(open) => {
+                  if (!open) setCardMounted(false)
+                }}
               >
                 <HoverCardTrigger
                   delay={600}
                   closeDelay={0}
                   render={<ContextMenuTrigger render={button} />}
                 />
-                <HoverCardContent
-                  side="right"
-                  align="start"
-                  sideOffset={10}
-                  alignOffset={-4}
-                  className="pointer-events-none w-[272px] px-3.5 py-3"
-                >
-                  <TaskCard task={task} view={view} />
-                </HoverCardContent>
+                {cardMounted && (
+                  <HoverCardContent
+                    side="right"
+                    align="start"
+                    sideOffset={10}
+                    alignOffset={-4}
+                    className="pointer-events-none w-[272px] px-3.5 py-3"
+                  >
+                    <TaskCard task={task} view={view} />
+                  </HoverCardContent>
+                )}
               </HoverCard>
-              <ContextMenuContent finalFocus={rename.menu.finalFocus}>
-                {menuItems}
-              </ContextMenuContent>
+              {menuMounted && (
+                <ContextMenuContent finalFocus={rename.menu.finalFocus}>
+                  {menuItems}
+                </ContextMenuContent>
+              )}
             </ContextMenu>
             <span className="ui-as-chat-row__tools">
               <DropdownMenu
                 open={moreOpen}
                 onOpenChange={setMoreOpen}
-                onOpenChangeComplete={rename.menu.onOpenChangeComplete}
+                onOpenChangeComplete={(open) => {
+                  if (!open) setMoreMounted(false)
+                  rename.menu.onOpenChangeComplete(open)
+                }}
               >
                 <DropdownMenuTrigger
                   render={
@@ -320,9 +352,11 @@ export const TaskRow = memo(function TaskRow({
                 >
                   <Glyph icon={MoreHorizontalIcon} size={15} />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
-                  {menuItems}
-                </DropdownMenuContent>
+                {moreMounted && (
+                  <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
+                    {menuItems}
+                  </DropdownMenuContent>
+                )}
               </DropdownMenu>
               <button
                 type="button"
@@ -387,6 +421,7 @@ function withOrigin(own: RowStatus, origin: RowStatus | null): RowStatus {
     waiting: own.waiting + origin.waiting,
     failed: own.failed || origin.failed,
     running: own.running || origin.running,
+    interrupted: own.interrupted || origin.interrupted,
     background: joinBackground([own.background, origin.background]),
     starting: own.starting || origin.starting,
     unread: own.unread || origin.unread,
@@ -500,21 +535,29 @@ function StepRowItem({
 }) {
   const { t } = useTranslation('tasks')
   const { step } = row
-  const hostId = hostOfPath(task.projectPath)
+  const hostId = step.hostId ?? hostOfPath(task.projectPath)
   const current = useViewStore(
     (s) =>
-      !s.settings.open && s.main.kind === 'session' && !!summary && s.main.sessionId === summary.id,
+      !s.settings.open &&
+      s.main.kind === 'session' &&
+      Boolean(step.sessionId) &&
+      s.main.sessionId === step.sessionId,
   )
   const variants = useMemo(() => rowVariants(row.id), [row.id])
   const status = stepRowStatus(step, summary, latestRound(view, step.id))
   const name = stepTitle(view?.workflow, step.id, step.name)
-  const open = () => (summary ? openSession(summary.id, summary.projectPath) : openTask(task.id))
+  const open = () =>
+    summary
+      ? openSession(summary.id, summary.projectPath)
+      : step.sessionId && step.hostId
+        ? openStepSession(step.sessionId, task.projectPath, step.hostId, step.projectPath)
+        : openTask(task.id)
   const button = (
     <button
       type="button"
       className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
       data-sidebar-row=""
-      data-session-id={summary?.id}
+      data-session-id={step.sessionId ?? summary?.id}
       tabIndex={tabStopId === row.id ? 0 : -1}
       aria-current={current ? 'page' : undefined}
       aria-label={t('row.step', { step: name, task: task.title })}
@@ -531,6 +574,11 @@ function StepRowItem({
       <span className="ui-as-side__text" dir="auto">
         {name}
       </span>
+      {step.hostName && (
+        <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
+          {step.hostName}
+        </span>
+      )}
       {!away && <SessionIndicator status={status} expiring={null} className="kettu-row-end" />}
     </button>
   )
@@ -562,28 +610,43 @@ function StepHover({
 }) {
   const cache = useSessionCache(summary)
   const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  if (open && !mounted) setMounted(true)
+  const outputsPrefetch = useHoverOutputsPrefetch(summary)
   return (
-    <HoverCard open={open} onOpenChange={setOpen}>
+    <HoverCard
+      open={open}
+      onOpenChange={(next) => {
+        if (next) outputsPrefetch.cancel()
+        setOpen(next)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false)
+      }}
+    >
       <HoverCardTrigger
         delay={600}
         closeDelay={150}
-        onPointerEnter={() => void prefetchOutputs(summary)}
+        onPointerEnter={outputsPrefetch.onPointerEnter}
+        onPointerLeave={outputsPrefetch.onPointerLeave}
         render={button}
       />
-      <HoverCardContent
-        side="right"
-        align="start"
-        sideOffset={10}
-        alignOffset={-4}
-        className="w-[340px] p-0"
-      >
-        <SessionCard
-          summary={summary}
-          cache={cache}
-          status={status}
-          onOpen={() => setOpen(false)}
-        />
-      </HoverCardContent>
+      {mounted && (
+        <HoverCardContent
+          side="right"
+          align="start"
+          sideOffset={10}
+          alignOffset={-4}
+          className="w-[340px] p-0"
+        >
+          <SessionCard
+            summary={summary}
+            cache={cache}
+            status={status}
+            onOpen={() => setOpen(false)}
+          />
+        </HoverCardContent>
+      )}
     </HoverCard>
   )
 }

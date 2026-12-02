@@ -117,6 +117,10 @@
         "noChange": "This settings change is no longer on record",
         "noUndo": "This change cannot be undone"
       },
+      "ssh": {
+        "gone": "This SSH request is no longer waiting for an answer",
+        "answered": "This SSH request was already answered"
+      },
       "genui": {
         "gone": "This interactive card is no longer in the session",
         "answered": "This interactive card was already submitted or dismissed"
@@ -308,6 +312,13 @@
     "marketUnlist": "Wants to unlist {{name}} from the Kettu Marketplace",
     "settingsChange_one": "Wants to change {{count}} setting",
     "settingsChange_other": "Wants to change {{count}} settings",
+    "sshAccess_one": "Requests SSH access to {{count}} server",
+    "sshAccess_other": "Requests SSH access to {{count}} servers",
+    "sshExec_one": "Requests to run an SSH command on {{count}} server",
+    "sshExec_other": "Requests to run an SSH command on {{count}} servers",
+    "sshExecProd_one": "Production SSH command pending review ({{count}} server)",
+    "sshExecProd_other": "Production SSH command pending review ({{count}} servers)",
+    "sshCanary": "SSH canary check finished; confirm rollout",
     "genui": "Waiting on {{title}}",
     "routineCreate": "Wants to create the Routine {{name}}",
     "routineUpdate": "Wants to change the Routine {{name}}",
@@ -723,7 +734,10 @@
       "keepPlanning": "Keep planning"
     },
     "allowEdit": "Allow this edit",
-    "acceptEdits": "Allow all edits in this session"
+    "acceptEdits": "Allow all edits in this session",
+    "allowSession": "Always allow in this session",
+    "allowSessionMode": "Switch this session to {{mode}}",
+    "allowSessionDescription": "Allow tool requests for the rest of this session"
   },
   "content": {
     "audioTooLarge": "Audio, {{size}}, too large to show",
@@ -804,7 +818,10 @@
     },
     "fullAccess": {
       "enterFailed": "Could not switch to Full access",
-      "leaveFailed": "Could not leave Full access"
+      "leaveFailed": "Could not leave Full access",
+      "waitingPrompt": "Answer the open prompt before switching Full access",
+      "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
+      "cancelling": "Wait for the turn to finish stopping before switching Full access"
     }
   },
   "claude": {
@@ -1578,6 +1595,12 @@
     "noChannel": "This plugin has no channel {{channel}}.",
     "noSecret": "This plugin has no secret {{key}}.",
     "secretNotKept": "Kettu could not keep the secret. Try again.",
+    "network": {
+      "timeoutDirect": "Timed out reaching {{host}} directly (no proxy active). Enable your system proxy or configure one in Settings › Advanced.",
+      "timeoutProxy": "Timed out reaching {{host}} via proxy {{proxy}}. Check that the proxy is running or update Settings › Advanced.",
+      "proxyFailed": "Proxy {{proxy}} could not reach {{host}} ({{detail}}). Check that the proxy is running or update Settings › Advanced.",
+      "unreachable": "Could not reach {{host}} ({{detail}}). Check your network or configure a proxy in Settings › Advanced."
+    },
     "updateChanged": "The update asks for more than it did when it was shown. Look at what it adds again.",
     "fromPlugin": "This comes with the plugin {{plugin}} and is removed with it.",
     "warn": {
@@ -1820,6 +1843,8 @@
     "personNoReview": "a person's step reviews nothing",
     "personNoTools": "a person's step has no session to hand tools to",
     "personNoRole": "a person's step has no agent to give a role to",
+    "personNoHost": "a person's step cannot run on another host",
+    "projectNeedsHost": "project requires host on the same step",
     "twoOutcomes": "a step that hands in an outcome needs at least two outcomes",
     "outcomesMapping": "must map step ids to their outcomes",
     "outcomeNames": "must map outcome names to names",

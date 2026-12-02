@@ -12,6 +12,7 @@ import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import { listingIdOf } from '@shared/market-community'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   isPace,
   keptTool,
@@ -51,7 +52,12 @@ const CARD_ID = /^wfs-[a-z2-7]{12}$/
 const HASH = /^[0-9a-f]{64}$/
 
 type Device = { id: string; name: string }
-type First = { agentId?: AgentId; options?: Record<string, string | boolean> }
+type First = {
+  agentId?: AgentId
+  options?: Record<string, string | boolean>
+  permissionMode?: WorkflowPermissionMode | 'inherit'
+  language?: string
+}
 
 export interface DraftRecord {
   sessionId: string
@@ -1061,6 +1067,8 @@ export class WorkflowSuggestions {
       ...(record.paceReason ? { paceReason: record.paceReason } : {}),
       agentId,
       options,
+      ...(first.permissionMode ? { permissionMode: first.permissionMode } : {}),
+      ...(first.language ? { language: first.language } : {}),
     }
     const from = { sessionId: record.sessionId }
     const source = record.source

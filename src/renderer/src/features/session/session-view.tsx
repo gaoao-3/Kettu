@@ -44,7 +44,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { AccountMovedAlert } from '@renderer/features/agents/moved-accounts'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
-import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { ensureFiles, ensureFreshFiles } from '@renderer/stores/files'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import {
@@ -72,6 +72,7 @@ import { useFileDrop } from './attachments/use-file-drop'
 import { Composer } from './composer/composer'
 import { readDraft } from './composer/drafts'
 import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
+import { InterruptedBanner } from './interrupted-banner'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
 import { QueueStack } from './queue-stack'
@@ -134,9 +135,7 @@ function SessionBody({
   const renderersReady = useRenderersReady()
   const hostId = hostOfSession(summary)
   const name = agentName(summary.agentId, hostId)
-  const agentRemoved = useAgentsStore(
-    (s) => agentsOn(s, hostId).byId[summary.agentId]?.registered === false,
-  )
+  const agentRemoved = useAgentsStore((s) => isAgentRemoved(s, summary.agentId, hostId))
   const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
   const missingCopy = useMissingCopy(summary.agentId, hostId)
   const movedTo = agentStatus?.movedAccounts?.to
@@ -200,6 +199,7 @@ function SessionBody({
     openAgentSettings(agentId)
   }
   const isSubagent = summary.origin === 'subagent'
+  const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
     host('sessions.retry', { sessionId }).catch(fail)
@@ -242,7 +242,7 @@ function SessionBody({
           <ThreadSkeleton />
         </ColumnScroller>
       )
-  } else if (status === 'auth_required' && empty && !isSubagent) {
+  } else if (status === 'auth_required' && empty && !isSubagent && !agentRemoved) {
     body = (
       <ColumnScroller className="flex items-center justify-center">
         <SignIn agentId={summary.agentId} hostId={hostId} panel={summary.id} onRetry={retry} />
@@ -258,9 +258,11 @@ function SessionBody({
   } else if (empty && (status === 'ready' || status === 'closed')) {
     body = (
       <ColumnScroller className="flex items-center justify-center px-6 pb-16">
-        <p className="animate-in text-ui text-muted-foreground fade-in animation-duration-(--duration-slow)">
-          {t('newSession.whatToWorkOn', { agent: name })}
-        </p>
+        {!agentRemoved && (
+          <p className="animate-in text-ui text-muted-foreground fade-in animation-duration-(--duration-slow)">
+            {t('newSession.whatToWorkOn', { agent: name })}
+          </p>
+        )}
       </ColumnScroller>
     )
   } else if (!renderersReady) {
@@ -629,7 +631,7 @@ function SessionBody({
                       message={
                         session.error?.message ?? t('view.couldNotContinue', { agent: name })
                       }
-                      onRetry={isSubagent ? undefined : retry}
+                      onRetry={isSubagent || agentRemoved ? undefined : retry}
                       onOpen={() => {
                         openHostSettings(hostId)
                         openHarnessSettings(movedTo)
@@ -642,7 +644,7 @@ function SessionBody({
                         session.error?.message ?? t('view.couldNotContinue', { agent: name })
                       }
                       detail={session.error?.detail}
-                      onRetry={isSubagent ? undefined : retry}
+                      onRetry={isSubagent || agentRemoved ? undefined : retry}
                       action={
                         missingCopy ? (
                           <InstallCopyButton missing={missingCopy} />
@@ -659,7 +661,7 @@ function SessionBody({
                       }}
                     />
                   ) : null}
-                  {session && status === 'auth_required' && !empty && (
+                  {session && status === 'auth_required' && !empty && !agentRemoved && (
                     <Alert variant="warning" className="has-data-[slot=alert-action]:pr-36">
                       <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
                       <AlertTitle>{t('view.signInToContinue', { agent: name })}</AlertTitle>
@@ -707,6 +709,24 @@ function SessionBody({
                   {summary.worktree && !archived && summary.origin !== 'subagent' && (
                     <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
                   )}
+                  {interrupted &&
+                    !archived &&
+                    !away &&
+                    !isSubagent &&
+                    !running &&
+                    status !== 'starting' && (
+                      <InterruptedBanner
+                        sessionId={sessionId}
+                        interrupted={interrupted}
+                        canResume={
+                          !agentRemoved &&
+                          !agentOff &&
+                          summary.worktree?.state !== 'gone' &&
+                          status !== 'failed' &&
+                          status !== 'auth_required'
+                        }
+                      />
+                    )}
                   {(actionError || queueError) && (
                     <p role="alert" className="animate-in px-1 text-xs text-danger fade-in">
                       {actionError ?? queueError}

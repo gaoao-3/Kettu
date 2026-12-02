@@ -77,6 +77,7 @@ import {
 import { catalogSkillId, skillRepositoryId, type SkillSource } from '@shared/marketplace'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
+import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
@@ -138,13 +139,16 @@ import {
 } from '@shared/routines'
 import { ATTACHMENT_BYTES, ATTACHMENT_LIMIT, PROMPT_BYTES, THUMB_CHARS } from '@shared/attachments'
 import { branchFormatProblem } from '@shared/branch-name'
+import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   QUEUED_COMMENTS_TEXT,
   isAgentId,
   isQueuedComments,
+  parseFromSession,
   type AgentId,
   type ContentRef,
   type FormValues,
+  type FromSession,
   type ProblemReportOutcome,
   type QuestionAnswer,
   type UserContent,
@@ -263,6 +267,18 @@ function string(o: Fields, key: string, max: number): string {
 
 function optionalString(o: Fields, key: string, max: number): string | undefined {
   return o[key] === undefined ? undefined : string(o, key, max)
+}
+
+const LANGUAGE_TAG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+
+function languageTag(o: Fields): string {
+  const value = string(o, 'language', 35)
+  if (!LANGUAGE_TAG.test(value)) throw invalidParams('language must be a language tag')
+  return value
+}
+
+function optionalLanguageTag(o: Fields): string | undefined {
+  return o.language === undefined ? undefined : languageTag(o)
 }
 
 function agentId(o: Fields, key = 'agentId'): AgentId {
@@ -732,7 +748,15 @@ function stepPickOf(value: unknown): StepPick | null {
   if (value === null) return null
   if (!isStepPick(value))
     throw invalidParams('pick must name an agent, a model or null and an effort or null')
-  return { agentId: value.agentId, model: value.model, effort: value.effort }
+  const host = typeof value.host === 'string' ? value.host.trim() || null : value.host
+  const project = typeof value.project === 'string' ? value.project.trim() || null : value.project
+  return {
+    agentId: value.agentId,
+    model: value.model,
+    effort: value.effort,
+    ...(host !== undefined ? { host } : {}),
+    ...(project !== undefined ? { project } : {}),
+  }
 }
 
 function stepPicks(value: unknown): Record<string, StepPick> {
@@ -749,13 +773,23 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   return out
 }
 
+function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'inherit' | undefined {
+  const value = o.permissionMode
+  if (value === undefined) return undefined
+  if (value === 'inherit' || isWorkflowPermissionMode(value)) return value
+  throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
-  const pace = o.pace
+  const pace = o.pace === undefined ? 'balanced' : o.pace
   if (!isPace(pace)) throw invalidParams('pace must be quick, balanced or thorough')
   const title = optionalString(o, 'title', TASK_TITLE_CHARS)
   const paceReason = optionalNote(o, 'paceReason', PICK_REASON_CHARS)
   const from = o.from === undefined ? undefined : { sessionId: sessionId(fields(o.from)) }
+  const permissionMode = optionalWorkflowPermissionMode(o)
+  const language = optionalLanguageTag(o)
+  const autoAgent = optionalFlag(o, 'autoAgent')
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -764,10 +798,13 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     pace,
     ...(paceReason === undefined ? {} : { paceReason }),
     agentId: agentId(o),
+    ...(autoAgent === undefined ? {} : { autoAgent }),
     options: configValues(o.options ?? {}),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
+    ...(language === undefined ? {} : { language }),
   }
 }
 
@@ -792,11 +829,15 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
   if (!SUGGESTION_ANSWERS.has(o.answer)) {
     throw invalidParams('answer must be start, decline, another, reconsider, save or not_save')
   }
+  const permissionMode = optionalWorkflowPermissionMode(o)
+  const language = optionalLanguageTag(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(language === undefined ? {} : { language }),
   }
 }
 
@@ -811,6 +852,16 @@ function workflowAddSource(value: unknown): HostParams<'workflows.add'> {
     }
   }
   throw invalidParams('kind must be url or file')
+}
+
+function workflowSave(value: unknown): HostParams<'workflows.save'> {
+  const o = fields(value)
+  const approve = optionalFlag(o, 'approve')
+  return {
+    ...(o.workflowId === undefined ? {} : { workflowId: workflowId(o) }),
+    text: string(o, 'text', WORKFLOW_FILE_BYTES),
+    ...(approve === undefined ? {} : { approve }),
+  }
 }
 
 function workflowSettingsChange(value: unknown): HostParams<'workflows.setSettings'> {
@@ -1078,6 +1129,17 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
   if (typeof o.prompt !== 'string' || o.prompt.trim() === '' || o.prompt.length > PROMPT_CHARS) {
     throw invalidParams(t('validate.routinePrompt', { max: PROMPT_CHARS }))
   }
+  let permissionMode: WorkflowPermissionMode | null | undefined
+  if (o.permissionMode !== undefined) {
+    if (o.permissionMode === null) {
+      permissionMode = null
+    } else if (isWorkflowPermissionMode(o.permissionMode)) {
+      permissionMode = o.permissionMode
+    } else {
+      throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
+    }
+  }
+  const allowSubsessions = optionalFlag(o, 'allowSubsessions')
   return {
     name,
     prompt: o.prompt,
@@ -1091,6 +1153,8 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     options: routineOptions(o.options),
     trigger: routineTrigger(o.trigger),
     scope: routineScope(o.scope),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1112,6 +1176,8 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'options',
     'trigger',
     'scope',
+    'permissionMode',
+    'allowSubsessions',
     'timeLimitMinutes',
     'keptRunSessions',
     'enabled',
@@ -1140,6 +1206,18 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.options !== undefined) changes.options = routineOptions(o.options)
   if (o.trigger !== undefined) changes.trigger = routineTrigger(o.trigger)
   if (o.scope !== undefined) changes.scope = routineScope(o.scope)
+  if (o.permissionMode !== undefined) {
+    if (o.permissionMode === null) {
+      changes.permissionMode = null
+    } else if (isWorkflowPermissionMode(o.permissionMode)) {
+      changes.permissionMode = o.permissionMode
+    } else {
+      throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
+    }
+  }
+  if (o.allowSubsessions !== undefined) {
+    changes.allowSubsessions = flag(o, 'allowSubsessions')
+  }
   if (o.timeLimitMinutes !== undefined)
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
@@ -1198,6 +1276,18 @@ function botDraft(value: unknown): BotDraft {
   if (o.scope !== undefined && !isPermissionScope(o.scope)) {
     throw invalidParams('scope is invalid')
   }
+  let ownerPermissionMode: WorkflowPermissionMode | null | undefined
+  if (o.ownerPermissionMode !== undefined) {
+    if (o.ownerPermissionMode === null) {
+      ownerPermissionMode = null
+    } else if (isWorkflowPermissionMode(o.ownerPermissionMode)) {
+      ownerPermissionMode = o.ownerPermissionMode
+    } else {
+      throw invalidParams(
+        'ownerPermissionMode must be ask, accept-edits, auto, full-access or null',
+      )
+    }
+  }
   const limits =
     o.limits === undefined
       ? undefined
@@ -1221,6 +1311,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.targetMode === undefined ? {} : { targetMode: o.targetMode }),
     ...(o.targets === undefined ? {} : { targets: o.targets }),
     ...(o.scope === undefined ? {} : { scope: o.scope }),
+    ...(ownerPermissionMode === undefined ? {} : { ownerPermissionMode }),
     ...(limits === undefined ? {} : { limits }),
     ...(roleMarkdown === undefined ? {} : { roleMarkdown }),
   }
@@ -1242,6 +1333,7 @@ function botChanges(value: unknown): BotChanges {
     'targetMode',
     'targets',
     'scope',
+    'ownerPermissionMode',
     'limits',
     'paused',
     'roleMarkdown',
@@ -1307,6 +1399,17 @@ function botChanges(value: unknown): BotChanges {
   if (o.scope !== undefined) {
     if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
     changes.scope = o.scope
+  }
+  if (o.ownerPermissionMode !== undefined) {
+    if (o.ownerPermissionMode === null) {
+      changes.ownerPermissionMode = null
+    } else if (isWorkflowPermissionMode(o.ownerPermissionMode)) {
+      changes.ownerPermissionMode = o.ownerPermissionMode
+    } else {
+      throw invalidParams(
+        'ownerPermissionMode must be ask, accept-edits, auto, full-access or null',
+      )
+    }
   }
   if (o.limits !== undefined) {
     changes.limits = fields(o.limits) as BotChanges['limits']
@@ -2200,9 +2303,7 @@ export function createValidators(platform: Platform): Validators {
       const error = o.error
       if (!absent('error') && (typeof error !== 'string' || error.length > REPORT_ERROR_MAX))
         throw invalidParams(`error must be text of at most ${REPORT_ERROR_MAX} characters`)
-      const language = string(o, 'language', 35)
-      if (!/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(language))
-        throw invalidParams('language must be a language tag')
+      const language = languageTag(o)
       return {
         origin: absent('origin') ? null : (o.origin as ReportOrigin),
         sessionId: absent('sessionId') ? null : sessionId(o),
@@ -2717,11 +2818,22 @@ export function createValidators(platform: Platform): Validators {
       const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       const role = optionalString(o, 'role', ID_CHARS)
       const title = optionalString(o, 'title', 160)
+      const language = optionalLanguageTag(o)
       const options = o.options === undefined ? undefined : configValues(o.options)
       let scope: import('@shared/routines').PermissionScope | undefined
       if (o.scope !== undefined) {
         if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
         scope = { level: o.scope.level, web: o.scope.web }
+      }
+      let permissionMode: WorkflowPermissionMode | null | undefined
+      if (o.permissionMode !== undefined) {
+        if (o.permissionMode === null) {
+          permissionMode = null
+        } else if (isWorkflowPermissionMode(o.permissionMode)) {
+          permissionMode = o.permissionMode
+        } else {
+          throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
+        }
       }
       let bot: import('@shared/bots').BotSessionRef | undefined
       if (o.bot !== undefined) {
@@ -2741,6 +2853,24 @@ export function createValidators(platform: Platform): Validators {
           ...(o.bot.sourceKind !== undefined ? { sourceKind: o.bot.sourceKind } : {}),
         }
       }
+      let from: FromSession | undefined
+      if (o.from !== undefined) {
+        const parsed = parseFromSession(o.from)
+        if (!parsed) throw invalidParams('from must be a valid session origin')
+        from = parsed
+      }
+      let remoteStartedBy: RemoteStarterRef | undefined
+      if (o.remoteStartedBy !== undefined) {
+        const ref = fields(o.remoteStartedBy)
+        const refHostId = string(ref, 'hostId', ID_CHARS)
+        const refSessionId = string(ref, 'sessionId', ID_CHARS)
+        const refHostName = optionalString(ref, 'hostName', 256)
+        remoteStartedBy = {
+          hostId: refHostId,
+          sessionId: refSessionId,
+          ...(refHostName !== undefined ? { hostName: refHostName } : {}),
+        }
+      }
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -2751,8 +2881,12 @@ export function createValidators(platform: Platform): Validators {
         ...(preparedId !== undefined ? { preparedId } : {}),
         ...(role !== undefined ? { role } : {}),
         ...(title !== undefined ? { title } : {}),
+        ...(language !== undefined ? { language } : {}),
         ...(scope !== undefined ? { scope } : {}),
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(bot !== undefined ? { bot } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
       }
     },
@@ -2836,10 +2970,7 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const text = string(o, 'text', THOUGHT_TRANSLATE_MAX_CHARS)
       if (text.trim() === '') throw invalidParams(t('validate.empty', { key: 'text' }))
-      const language = string(o, 'language', 35)
-      if (!/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(language)) {
-        throw invalidParams('language must be a language tag')
-      }
+      const language = languageTag(o)
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ACP_ID_CHARS),
@@ -2861,7 +2992,12 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
-      return { sessionId: sessionId(o), content: promptContent(o.content) }
+      const language = optionalLanguageTag(o)
+      return {
+        sessionId: sessionId(o),
+        content: promptContent(o.content),
+        ...(language !== undefined ? { language } : {}),
+      }
     },
     'sessions.attachEarly': session,
     'sessions.cancel': session,
@@ -2898,6 +3034,8 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.retry': session,
     'sessions.cancelContinue': session,
+    'sessions.resumeInterrupted': session,
+    'sessions.dismissInterrupted': session,
     'sessions.rewind': (params) => {
       const o = fields(params)
       // An empty composer keeps nothing for Put back.
@@ -3043,12 +3181,14 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('summarize must be a boolean')
       }
       const options = o.options === undefined ? undefined : configValues(o.options)
+      const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         agentId: agentId(o),
         content: promptContent(o.content),
         ...(options !== undefined ? { options } : {}),
         ...(o.summarize === true ? { summarize: true } : {}),
+        ...(language !== undefined ? { language } : {}),
       }
     },
     'sessions.delegateAgents': session,
@@ -3059,12 +3199,14 @@ export function createValidators(platform: Platform): Validators {
       if (title !== undefined && title.trim() === '') {
         throw invalidParams('title must not be blank')
       }
+      const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         agentId: agentId(o),
         content: promptContent(o.content),
         ...(mode !== undefined ? { mode } : {}),
         ...(title !== undefined ? { title } : {}),
+        ...(language !== undefined ? { language } : {}),
       }
     },
     'sessions.recordRemoteDelegation': (params) => {
@@ -3119,6 +3261,85 @@ export function createValidators(platform: Platform): Validators {
         ...(at !== undefined ? { at } : {}),
       }
     },
+    'sessions.toolCatalog': (params) => {
+      if (params === undefined || params === null) return {}
+      const o = fields(params)
+      return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
+    },
+    'sessions.toolInspect': session,
+    'sessions.toolHistory': session,
+    'sessions.toolSend': (params) => {
+      const o = fields(params)
+      const text = string(o, 'text', PROMPT_BYTES)
+      let from: FromSession | undefined
+      if (o.from !== undefined) {
+        const parsed = parseFromSession(o.from)
+        if (!parsed) throw invalidParams('from must be a valid session origin')
+        from = parsed
+      }
+      if (o.now !== undefined && typeof o.now !== 'boolean') {
+        throw invalidParams('now must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        text,
+        ...(from !== undefined ? { from } : {}),
+        ...(o.now !== undefined ? { now: o.now } : {}),
+      }
+    },
+    'sessions.toolStop': (params) => {
+      const o = fields(params)
+      if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {
+        throw invalidParams('cascade must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        ...(o.cascade !== undefined ? { cascade: o.cascade } : {}),
+      }
+    },
+    'sessions.dispatchRemote': (params) => {
+      const o = fields(params)
+      const originSessionId = string(o, 'originSessionId', ID_CHARS)
+      const targetHostId = o.targetHostId === null ? null : string(o, 'targetHostId', ID_CHARS)
+      const targetHostName = optionalString(o, 'targetHostName', 256)
+      const rawPlatform = optionalString(o, 'targetHostPlatform', 32)
+      let targetHostPlatform: Platform | undefined
+      if (rawPlatform !== undefined) {
+        if (rawPlatform !== 'darwin' && rawPlatform !== 'linux' && rawPlatform !== 'win32') {
+          throw invalidParams('targetHostPlatform must be darwin, linux, or win32')
+        }
+        targetHostPlatform = rawPlatform
+      }
+      const targetProjectPath =
+        o.targetProjectPath === null ? null : string(o, 'targetProjectPath', PATH_CHARS)
+      const targetProjectName =
+        o.targetProjectName === undefined || o.targetProjectName === null
+          ? null
+          : string(o, 'targetProjectName', 512)
+      const targetAgentName = optionalString(o, 'targetAgentName', 256)
+      const taskText = string(o, 'taskText', PROMPT_BYTES)
+      const promptText = string(o, 'promptText', PROMPT_BYTES)
+      const mode = optionalString(o, 'mode', START_MODE_CHARS)
+      if (o.worktree !== undefined && typeof o.worktree !== 'boolean') {
+        throw invalidParams('worktree must be a boolean')
+      }
+      const language = optionalLanguageTag(o)
+      return {
+        originSessionId,
+        targetHostId,
+        ...(targetHostName !== undefined ? { targetHostName } : {}),
+        ...(targetHostPlatform !== undefined ? { targetHostPlatform } : {}),
+        targetProjectPath,
+        ...(o.targetProjectName !== undefined ? { targetProjectName } : {}),
+        targetAgentId: agentId(o, 'targetAgentId'),
+        ...(targetAgentName !== undefined ? { targetAgentName } : {}),
+        taskText,
+        promptText,
+        ...(mode !== undefined ? { mode } : {}),
+        ...(o.worktree !== undefined ? { worktree: o.worktree } : {}),
+        ...(language !== undefined ? { language } : {}),
+      }
+    },
     'sessions.context': session,
     'sessions.contextEstimates': session,
     'sessions.queue': (params) => {
@@ -3128,12 +3349,14 @@ export function createValidators(platform: Platform): Validators {
           `comments must be a count from 1 and a text of 1 to ${QUEUED_COMMENTS_TEXT} characters`,
         )
       }
+      const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
         ...(o.comments === undefined
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
+        ...(language !== undefined ? { language } : {}),
       }
     },
     'sessions.runCommand': (params) => {
@@ -3252,6 +3475,10 @@ export function createValidators(platform: Platform): Validators {
     'routines.markSeen': (params) => ({ routineId: routineId(fields(params)) }),
     'bots.list': none,
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.show': (params) => {
+      const o = fields(params)
+      return { botId: o.botId === null ? null : string(o, 'botId', ID_CHARS) }
+    },
     'bots.create': (params) => botDraft(params),
     'bots.update': (params) => {
       const o = fields(params)
@@ -3549,6 +3776,7 @@ export function createValidators(platform: Platform): Validators {
     'workflows.list': none,
     'workflows.read': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.add': workflowAddSource,
+    'workflows.save': workflowSave,
     'workflows.update': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.approve': (params) => {
       const o = fields(params)
@@ -4477,6 +4705,90 @@ export function createValidators(platform: Platform): Validators {
     'sessions.undoMemory': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'sessions.answerSshAccess': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'allow' && o.decision !== 'allow_readonly' && o.decision !== 'deny') {
+        throw invalidParams('decision must be allow, allow_readonly, or deny')
+      }
+      const dur = o.durationMinutes
+      if (dur !== undefined && dur !== 15 && dur !== 30 && dur !== 0) {
+        throw invalidParams('durationMinutes must be 15, 30, or 0')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(dur === undefined ? {} : { durationMinutes: dur }),
+      }
+    },
+    'sessions.answerSshExec': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'run' && o.decision !== 'deny') {
+        throw invalidParams('decision must be run or deny')
+      }
+      if (o.canary !== undefined && typeof o.canary !== 'boolean') {
+        throw invalidParams('canary must be a boolean')
+      }
+      if (
+        o.canaryAlias !== undefined &&
+        (typeof o.canaryAlias !== 'string' || o.canaryAlias.length > 80)
+      ) {
+        throw invalidParams('canaryAlias must be a string')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(o.canary === undefined ? {} : { canary: o.canary }),
+        ...(o.canaryAlias === undefined ? {} : { canaryAlias: o.canaryAlias }),
+      }
+    },
+    'sessions.answerSshRollout': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'continue' && o.decision !== 'stop') {
+        throw invalidParams('decision must be continue or stop')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+      }
+    },
+    'ssh.listLeases': (params) => {
+      if (params === undefined) return undefined
+      const o = fields(params)
+      return o.sessionId === undefined ? {} : { sessionId: sessionId(o) }
+    },
+    'ssh.revokeLease': (params) => {
+      const o = fields(params)
+      if (
+        o.leaseId !== undefined &&
+        (typeof o.leaseId !== 'string' || o.leaseId.length > ID_CHARS)
+      ) {
+        throw invalidParams('leaseId must be a valid string')
+      }
+      if (o.all !== undefined && typeof o.all !== 'boolean') {
+        throw invalidParams('all must be a boolean')
+      }
+      return {
+        ...(o.leaseId === undefined ? {} : { leaseId: o.leaseId }),
+        ...(o.all === undefined ? {} : { all: o.all }),
+      }
+    },
+    'ssh.probeServers': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.serverIds) || o.serverIds.length === 0 || o.serverIds.length > 100) {
+        throw invalidParams('serverIds must be an array of 1 to 100 ids')
+      }
+      const ids: string[] = []
+      for (const item of o.serverIds) {
+        if (typeof item !== 'string' || item.length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('serverIds must contain valid id strings')
+        }
+        ids.push(item)
+      }
+      return { serverIds: ids }
     },
     'memory.overview': none,
     'memory.list': (params) => ({ scope: memoryScope(fields(params).scope, platform) }),

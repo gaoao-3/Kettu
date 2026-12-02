@@ -83,6 +83,7 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { receiveSshLeases, receiveSshVault } from '@renderer/stores/ssh-vault'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
@@ -105,6 +106,12 @@ import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/store
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
+import {
+  fleetHostClosed,
+  fleetHostEvent,
+  fleetHostOpened,
+  initFleetUpdates,
+} from '@renderer/stores/fleet-updates'
 import { initHosts, loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
@@ -141,6 +148,7 @@ import {
   resetLayout,
   restoreLayout,
   savedLayout,
+  shownBotId,
   shownLayoutSessions,
   useViewStore,
 } from '@renderer/stores/view'
@@ -151,12 +159,6 @@ import {
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { followWindowTitle } from './window-title'
-import {
-  handleCrossHostGone,
-  handleCrossHostOpened,
-  handleCrossHostSessionRemoved,
-  initCrossHostDelegationTracker,
-} from '@renderer/features/session/cross-host-delegation-tracker'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
 export function refreshHostPlugins(
@@ -213,7 +215,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
       if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
-      handleCrossHostSessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
       return
     case 'session.returned':
@@ -338,7 +339,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     openCatalogRow(event.section, event.item, event.row, hostId)
     return
   }
-  if (hostId !== null) return hostScopeEvent(hostId, event)
+  if (hostId !== null) {
+    fleetHostEvent(hostId, event)
+    return hostScopeEvent(hostId, event)
+  }
   switch (event.type) {
     case 'environment.changed':
       useAgentsStore.setState({ environment: event.info })
@@ -374,6 +378,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'market.publishedChanged':
       marketPublishedChanged(null)
+      break
+    case 'ssh.leases':
+      receiveSshLeases(null, event.leases)
       break
   }
 }
@@ -492,6 +499,7 @@ function finishLaunch(): void {
 }
 
 let shownSessions = ''
+let shownBot: string | null | undefined = undefined
 // macOS hid the window on close, keeping the page: it shows no session until it comes back.
 let windowHidden = false
 
@@ -503,17 +511,34 @@ export function setWindowHidden(hidden: boolean): void {
 }
 
 /**
- * Tells the host the sessions the panes in view show; a turn that ends anywhere else leaves it
- * unread. Every session of the split stays watched, folded panes included.
+ * Tells the host which sessions and Bot workbench are shown in front; work that finishes
+ * anywhere else leaves its session or Bot unread. Every session of the split stays watched,
+ * folded panes included.
  */
 function showFront(again = false): void {
   const state = useViewStore.getState()
-  const sessionIds = windowHidden ? [] : shownLayoutSessions(state)
+  const activeBotId = windowHidden ? null : shownBotId(state)
+  const activeBot = activeBotId ? useBotsStore.getState().byId[activeBotId] : undefined
+  const botMainSessionId = activeBot?.mainSessionId ?? null
+  const sessionIds = windowHidden
+    ? []
+    : botMainSessionId
+      ? [...shownLayoutSessions(state), botMainSessionId]
+      : shownLayoutSessions(state)
   keepWatched(layoutSessions(state.layout))
   const key = sessionIds.join('\n')
-  if (key === shownSessions && !again) return
-  shownSessions = key
-  void host('sessions.show', { sessionIds }).catch(() => {})
+  if (key !== shownSessions || again) {
+    shownSessions = key
+    void host('sessions.show', { sessionIds }).catch(() => {})
+  }
+  const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
+  if (activeBotId !== shownBot || botUnreadWhileShown || again) {
+    shownBot = activeBotId
+    if (activeBotId !== null) {
+      useBotsStore.getState().clearUnreadLocal(activeBotId)
+    }
+    void host('bots.show', { botId: activeBotId }).catch(() => {})
+  }
 }
 
 let wasDisconnected = false
@@ -528,6 +553,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.client = window.kettu.client
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
+  window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     // The host keeps the session through the drop: nothing is read again.
@@ -554,6 +580,18 @@ export function bootstrap(): Promise<unknown> {
     rewatchFiles(null)
   })
   useViewStore.subscribe(() => showFront())
+  useBotsStore.subscribe((state, prev) => {
+    const activeBotId = windowHidden ? null : shownBotId(useViewStore.getState())
+    if (!activeBotId) return
+    const nextBot = state.byId[activeBotId]
+    const prevBot = prev.byId[activeBotId]
+    if (
+      nextBot?.mainSessionId !== prevBot?.mainSessionId ||
+      (nextBot?.unread === true && prevBot?.unread !== true)
+    ) {
+      showFront()
+    }
+  })
   onHiddenArtifacts((hidden) => {
     closeHiddenArtifacts(hidden)
     clearArtifactViewerState(hidden)
@@ -596,8 +634,8 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
+    initFleetUpdates()
     void loadHosts()
-    initCrossHostDelegationTracker()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       opened: (hostId) => {
@@ -607,6 +645,7 @@ export function bootstrap(): Promise<unknown> {
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         hostScopeOpened(hostId)
+        fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         hostLoadOpened(hostId)
@@ -618,7 +657,6 @@ export function bootstrap(): Promise<unknown> {
         void loadAutoFixSnapshot(hostId)
         rewatchFiles(hostId)
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
-        handleCrossHostOpened(hostId)
       },
       closed: (hostId) => {
         clearHostSessionBrowserTabs(hostId)
@@ -627,12 +665,9 @@ export function bootstrap(): Promise<unknown> {
         routinesHostClosed(hostId)
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
+        fleetHostClosed(hostId)
         gitHostClosed(hostId)
         autoFixHostClosed(hostId)
-        const hosts = useHostsStore.getState().status?.hosts ?? null
-        if (goneHosts([hostId], hosts).length > 0) {
-          handleCrossHostGone(hostId)
-        }
       },
       resync: (hostId) => rewatchAll((sessionId) => sessionHost(sessionId) === hostId),
     })

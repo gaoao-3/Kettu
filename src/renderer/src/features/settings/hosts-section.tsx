@@ -8,6 +8,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -16,6 +17,7 @@ import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
+import { HostFleetUpdatePill } from '@renderer/features/updates/fleet-update-card'
 import { AddHostDialog } from './host-add'
 import {
   changeHost,
@@ -28,7 +30,7 @@ import {
 import { LoadColumns } from './host-load'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { deviceShape } from './remote-text'
-import { IconAction, Pill, SetButton, Spin } from './controls'
+import { ControlError, IconAction, Pill, SetButton, SettingSwitch, Spin } from './controls'
 import { GroupNote, ItemLine, ItemRow, Thing } from './rows'
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
@@ -264,7 +266,12 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
             placeholder={systemName || t('hosts.self.label')}
             label={t('hosts.rename.self')}
             className="k-host-title"
-            after={<Pill>{t('hosts.self.badge')}</Pill>}
+            after={
+              <>
+                <Pill>{t('hosts.self.badge')}</Pill>
+                <HostFleetUpdatePill hostId={null} />
+              </>
+            }
             onSave={saveSelfName}
           />
         }
@@ -311,6 +318,7 @@ export function HostRow({ host }: { host: HostStatus }) {
           placeholder={host.name}
           label={t('hosts.rename.host', { name: displayName })}
           className="k-host-title"
+          after={<HostFleetUpdatePill hostId={host.id} />}
           onSave={saveDisplayName}
         />
       }
@@ -345,6 +353,26 @@ export function HostsLoading() {
     <div className="ui-sg-row">
       <Spin />
     </div>
+  )
+}
+
+/** Desktop toggle under Settings › Computers to automatically sync connected SSH host daemons. */
+export function AutoUpdateSshDaemonsSwitch({ label }: { label: string }) {
+  const checked = useSettingsStore(
+    (s) => s.settings.remote.autoUpdateSshDaemons ?? DEFAULT_SETTINGS.remote.autoUpdateSshDaemons,
+  )
+  const [error, setError] = useState<string | null>(null)
+  const toggle = (next: boolean): void => {
+    setError(null)
+    window.kettu.settings
+      .update({ remote: { autoUpdateSshDaemons: next } })
+      .catch((err: unknown) => setError(errorMessage(err)))
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch label={label} checked={checked} onChange={toggle} />
+    </>
   )
 }
 

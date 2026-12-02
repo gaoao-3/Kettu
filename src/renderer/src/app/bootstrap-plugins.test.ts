@@ -145,7 +145,14 @@ vi.mock('@renderer/stores/projects', () => ({
   },
 }))
 vi.mock('@renderer/stores/bots', () => ({
-  useBotsStore: { getState: () => ({ load: vi.fn(() => Promise.resolve()) }) },
+  useBotsStore: {
+    getState: () => ({
+      byId: {},
+      load: vi.fn(() => Promise.resolve()),
+      clearUnreadLocal: vi.fn(),
+    }),
+    subscribe: vi.fn(() => () => {}),
+  },
 }))
 vi.mock('@renderer/stores/routines', () => ({
   routinesHostClosed: vi.fn(),
@@ -177,7 +184,12 @@ vi.mock('@renderer/stores/sessions', () => ({
 }))
 vi.mock('@renderer/stores/settings', () => ({
   initSettings: vi.fn(() => Promise.resolve()),
-  useSettingsStore: { getState: () => ({ settings: { general: { restoreLastSession: false } } }) },
+  useSettingsStore: {
+    getState: () => ({
+      settings: { general: { restoreLastSession: false }, remote: { autoUpdateSshDaemons: false } },
+    }),
+    subscribe: vi.fn(() => () => {}),
+  },
 }))
 vi.mock('@renderer/stores/hosts', () => ({
   initHosts: vi.fn(),
@@ -199,7 +211,13 @@ vi.mock('@renderer/stores/session-browser-tabs', () => ({
   receiveSessionBrowserTabs: vi.fn(),
 }))
 vi.mock('@renderer/stores/viewers', () => ({ forgetViewers: vi.fn(), receiveViewers: vi.fn() }))
-vi.mock('@renderer/stores/updates', () => ({ initUpdates: vi.fn(() => Promise.resolve()) }))
+vi.mock('@renderer/stores/updates', () => ({
+  initUpdates: vi.fn(() => Promise.resolve()),
+  useUpdatesStore: {
+    getState: () => ({ status: null }),
+    subscribe: vi.fn(() => () => {}),
+  },
+}))
 vi.mock('@renderer/stores/debug', () => ({ initDebug: vi.fn(() => Promise.resolve()) }))
 vi.mock('@renderer/stores/usage', () => ({
   followUsageHosts: vi.fn(),
@@ -218,6 +236,7 @@ vi.mock('@renderer/stores/view', () => ({
   resetLayout: vi.fn(),
   restoreLayout: vi.fn(),
   savedLayout: null,
+  shownBotId: () => null,
   shownLayoutSessions: () => [],
   useViewStore: {
     getState: () => ({ main: { kind: 'launch' }, layout: {}, projectPath: null }),
@@ -228,12 +247,6 @@ vi.mock('@renderer/features/settings/host-requests', () => ({
   hostRequestEvent: () => false,
   hostRequestsClosed: vi.fn(),
   hostRequestsOpened: vi.fn(),
-}))
-vi.mock('@renderer/features/session/cross-host-delegation-tracker', () => ({
-  handleCrossHostGone: vi.fn(),
-  handleCrossHostOpened: vi.fn(),
-  handleCrossHostSessionRemoved: vi.fn(),
-  initCrossHostDelegationTracker: vi.fn(),
 }))
 
 describe('bootstrap plugin hot-sync on events and host reconnects', () => {
