@@ -1,5 +1,6 @@
 import { isActivelyRunning, type HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -14,6 +15,7 @@ import { restoreDraftAttachments } from '@renderer/features/session/composer/att
 import { allPanes } from '@renderer/features/split/layout'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
+  botHost,
   errorMessage,
   forgetSessionHost,
   host,
@@ -30,12 +32,18 @@ import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-op
 import { initDevices } from '@renderer/stores/devices'
 import { initBrowser } from '@renderer/stores/browser'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
+import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
 import { clearWaitingRepliesCache } from '@renderer/features/artifacts/waiting-replies'
 import {
   clearArtifactChangesCache,
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
+import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
+import {
+  forgetSessionMedia,
+  invalidateMediaForSession,
+} from '@renderer/features/session/media/grants'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   hostRestarted,
@@ -91,10 +99,8 @@ import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { sessionFolder } from '@renderer/lib/session-folder'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
-import { toast } from '@renderer/components/ui/toast'
-import { i18n } from '@renderer/lib/i18n'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import {
   autoFixHostClosed,
@@ -114,7 +120,7 @@ import {
   fleetHostOpened,
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
-import { initHosts, loadHosts, useHostsStore } from '@renderer/stores/hosts'
+import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
 import { initTerminals } from '@renderer/stores/terminals'
@@ -145,7 +151,6 @@ import {
   lastSessionId,
   layoutSessions,
   openArtifact,
-  openBot,
   openSession,
   resetLayout,
   restoreLayout,
@@ -210,12 +215,15 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         for (const folder of roots) {
           if (folder) filesChanged(folder)
         }
+        invalidateMediaForSession(event.summary.id)
       }
       return
     }
     case 'session.removed':
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
+      forgetSessionMedia(event.sessionId)
+      invalidateFilePreviewCache({ sessionId: event.sessionId })
       if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
       return
@@ -283,32 +291,24 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useRoutinesStore.getState().receiveRun(event.run, hostId)
       return
     case 'bot.changed':
-      if (hostId === null) useBotsStore.getState().receiveBot(event.bot)
+      useBotsStore.getState().receiveBot(event.bot, hostId)
       return
     case 'bot.removed':
-      if (hostId === null) useBotsStore.getState().receiveRemoved(event.botId)
+      useBotsStore.getState().receiveRemoved(event.botId, hostId)
       return
     case 'bot.request':
-      if (hostId === null) useBotsStore.getState().receiveRequest(event.request)
+      useBotsStore.getState().receiveRequest(event.request, hostId)
       return
     case 'bot.channelsChanged':
       if (hostId === null) useBotsStore.getState().receiveChannels(event.channels)
       return
-    case 'bot.hostOnline':
-      if (hostId === null) {
-        const firstBotId = event.botIds[0]
-        toast(
-          i18n.t('bots:work.hostBackOnline', {
-            host: event.hostName,
-            count: event.pendingCount,
-          }),
-          firstBotId
-            ? { label: i18n.t('bots:handoff.openBot'), onClick: () => openBot(firstBotId) }
-            : undefined,
-          { tone: 'info' },
-        )
+    case 'bot.targetsChanged': {
+      const bots = useBotsStore.getState()
+      if (bots.targets.length > 0 && bots.targetsHome === hostId) {
+        void bots.refreshTargets(hostId)
       }
       return
+    }
     case 'task.changed':
       useTasksStore.getState().receive(event.task, hostId)
       return
@@ -330,6 +330,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
   receiveArtifactEvent(event, hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
+  if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'plugins.changed') refreshHostPlugins(hostId)
   // The rest is each host's own: another host's goes to its Settings, if they have shown it.
@@ -504,6 +505,8 @@ function finishLaunch(): void {
 
 let shownSessions = ''
 let shownBot: string | null | undefined = undefined
+/** The host told last which of its Bots is shown, null being this computer. */
+let shownBotHost: string | null = null
 // macOS hid the window on close, keeping the page: it shows no session until it comes back.
 let windowHidden = false
 
@@ -522,27 +525,58 @@ export function setWindowHidden(hidden: boolean): void {
 function showFront(again = false): void {
   const state = useViewStore.getState()
   const activeBotId = windowHidden ? null : shownBotId(state)
-  const activeBot = activeBotId ? useBotsStore.getState().byId[activeBotId] : undefined
+  const botsState = useBotsStore.getState()
+  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   const botMainSessionId = activeBot?.mainSessionId ?? null
+  const botHome =
+    activeBotId === null ? shownBotHost : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
+  if (
+    activeBotId !== null &&
+    botMainSessionId !== null &&
+    botHome !== null &&
+    sessionHost(botMainSessionId) === null
+  ) {
+    learnSessionHosts(botHome, [botMainSessionId])
+  }
+  const layoutShown = shownLayoutSessions(state)
   const sessionIds = windowHidden
     ? []
-    : botMainSessionId
-      ? [...shownLayoutSessions(state), botMainSessionId]
-      : shownLayoutSessions(state)
-  keepWatched(layoutSessions(state.layout))
-  const key = sessionIds.join('\n')
+    : botMainSessionId && !layoutShown.includes(botMainSessionId)
+      ? [...layoutShown, botMainSessionId]
+      : layoutShown
+  const layoutIds = layoutSessions(state.layout)
+  keepWatched(
+    botMainSessionId && !layoutIds.includes(botMainSessionId)
+      ? [...layoutIds, botMainSessionId]
+      : layoutIds,
+  )
+  const key = sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')
   if (key !== shownSessions || again) {
     shownSessions = key
     void host('sessions.show', { sessionIds }).catch(() => {})
   }
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
-  if (activeBotId !== shownBot || botUnreadWhileShown || again) {
+  if (activeBotId !== shownBot || botHome !== shownBotHost || botUnreadWhileShown || again) {
     shownBot = activeBotId
     if (activeBotId !== null) {
-      useBotsStore.getState().clearUnreadLocal(activeBotId)
+      botsState.clearUnreadLocal(activeBotId)
     }
-    void host('bots.show', { botId: activeBotId }).catch(() => {})
+    // The Bot's home host hears it is shown; the one that showed another hears none is now.
+    if (botHome !== shownBotHost) {
+      void hostAt(shownBotHost, 'bots.show', { botId: null }).catch(() => {})
+    }
+    shownBotHost = botHome
+    void hostAt(botHome, 'bots.show', { botId: activeBotId }).catch(() => {})
   }
+}
+
+function remoteHostNamesKey(hosts: readonly HostStatus[] | null): string {
+  if (!hosts || hosts.length === 0) return ''
+  return hosts
+    .filter((host) => !host.removed)
+    .map((host) => `${host.id}\0${hostDisplayName(host)}`)
+    .sort()
+    .join('\n')
 }
 
 let wasDisconnected = false
@@ -591,6 +625,7 @@ export function bootstrap(): Promise<unknown> {
     const prevBot = prev.byId[activeBotId]
     if (
       nextBot?.mainSessionId !== prevBot?.mainSessionId ||
+      state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
       (nextBot?.unread === true && prevBot?.unread !== true)
     ) {
       showFront()
@@ -638,6 +673,7 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
+    followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
     initFleetUpdates()
     void loadHosts()
     initHostSessions({
@@ -646,6 +682,7 @@ export function bootstrap(): Promise<unknown> {
         hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
+        botsHostOpened(hostId)
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         hostScopeOpened(hostId)
@@ -667,6 +704,7 @@ export function bootstrap(): Promise<unknown> {
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
+        botsHostClosed(hostId)
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
         fleetHostClosed(hostId)
@@ -678,6 +716,24 @@ export function bootstrap(): Promise<unknown> {
     useHostsStore.subscribe((state, previous) => {
       if (waitingSessions.size > 0 && state.status !== previous.status) {
         closeUnlistedPanes(waitingSessions)
+      }
+      if (state.status !== null && previous.status !== null) {
+        const selfNameChanged = state.status.self.name !== previous.status.self.name
+        const remoteNamesChanged =
+          remoteHostNamesKey(state.status.hosts) !== remoteHostNamesKey(previous.status.hosts)
+        if (selfNameChanged || remoteNamesChanged) {
+          const bots = useBotsStore.getState()
+          if (bots.targets.length > 0 && bots.targetsHome === null) {
+            const names = new Map<string | null, string>()
+            const selfName = state.status.self.name.trim()
+            if (selfName) names.set(null, selfName)
+            for (const known of state.status.hosts ?? []) {
+              names.set(known.id, hostDisplayName(known))
+            }
+            bots.syncTargetNames(null, names)
+            if (remoteNamesChanged) void bots.refreshTargets(null)
+          }
+        }
       }
     })
     initBrowser()

@@ -3,20 +3,21 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
   Add01Icon,
   ArrowRight01Icon,
+  BrowserIcon,
   Clock01Icon,
-  DashboardSquare02Icon,
   File01Icon,
   FlashIcon,
   FolderOpenIcon,
-  Globe02Icon,
   KanbanIcon,
   KeyboardIcon,
   PaintBoardIcon,
+  GridTableIcon,
   PencilEdit02Icon,
   PieChartIcon,
   Presentation01Icon,
   Settings02Icon,
   SidebarLeftIcon,
+  StackStarIcon,
   StarIcon,
   Store01Icon,
   TimeScheduleIcon,
@@ -431,7 +432,7 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   openProject: FolderOpenIcon,
   openOverview: KanbanIcon,
   openUsage: PieChartIcon,
-  openArtifacts: DashboardSquare02Icon,
+  openArtifacts: StackStarIcon,
   openRoutines: TimeScheduleIcon,
   openMarketplace: Store01Icon,
   openSettings: Settings02Icon,
@@ -443,8 +444,9 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
 const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {
   document: File01Icon,
   slides: Presentation01Icon,
-  web: Globe02Icon,
+  web: BrowserIcon,
   canvas: PaintBoardIcon,
+  sheet: GridTableIcon,
 }
 
 /** One result as the menu's row: its mark, its name, a line about it and when, and its keys. */

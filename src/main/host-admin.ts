@@ -10,7 +10,13 @@ import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
-import { DEVICE_ID, normalizeDeviceName } from '@shared/remote/device'
+import {
+  DEVICE_ID,
+  isDesktopPairingDevice,
+  isDiscoveryApprovalDevice,
+  normalizeDeviceName,
+  type PairedDevice,
+} from '@shared/remote/device'
 import {
   parseReverseHost,
   type DiscoveryRequestEvent,
@@ -67,6 +73,7 @@ import {
   type UpdateInitiator,
   type UpdateStatus,
 } from '@shared/updates'
+import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
 import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
 import { isExecutableFile } from './executable'
@@ -121,6 +128,9 @@ export function pairingCode(value: unknown): number {
 export async function runnableProgram(file: string, platform: Platform): Promise<string> {
   if (!(await isExecutableFile(file, platform))) {
     throw invalid(t('hostAdmin.notProgram', { path: file }))
+  }
+  if (await isDesktopAppBinary(file, platform)) {
+    throw invalid(t('hostAdmin.desktopAppProgram', { path: file }))
   }
   return file
 }
@@ -282,6 +292,8 @@ export interface HostAdminDeps {
   attachAccount?: (params: AccountAttachParams) => Promise<AccountAttachResult>
   /** Remote access is always on, as under the daemon, so a device may not turn it off. */
   remoteAlwaysOn?: boolean
+  /** Allows paired native desktop apps to open pairing codes for this headless daemon host. */
+  remotePair?: boolean
   /** Kettu's cloud services have no switch on this host, as under the daemon, so they stay on. */
   cloudAlwaysOn?: boolean
   /** Tells every owner's device but `except`, or only `deviceId`. */
@@ -290,9 +302,13 @@ export interface HostAdminDeps {
 
 /** Answers the owner's devices and tells them what changes on the host. */
 export class HostAdmin {
+  /** Pairing code ids opened remotely, mapped to the owning paired desktop device id. */
+  private readonly codes = new Map<number, string>()
   private sentSettings: string
   private sentRemote: string | null = null
   private sentDiagnostics: string | null = null
+  /** Paired devices currently connected, tracked so newly connected native clients catch pending discovery requests. */
+  private online = new Set<string>()
   /** Themes a device's install showed, which its answer tells it to show. */
   private readonly shown = new Set<string>()
   private readonly showOnDevice: ThemeSelect = (id) => void this.shown.add(id)
@@ -337,8 +353,29 @@ export class HostAdmin {
     this.deps.send({ type: 'settings.changed', settings: part }, null)
   }
 
-  /** Remote access changed: devices hear its status when it is not what they last heard. */
+  /**
+   * Remote access changed: devices hear its status when it is not what they last heard, any open
+   * pairing code whose device went offline is voided, and any native client that just came online
+   * receives a pending discovery request immediately.
+   */
   remoteChanged(status: RemoteStatus): void {
+    const onlineSet = new Set(status.online)
+    for (const [codeId, deviceId] of [...this.codes]) {
+      if (onlineSet.has(deviceId)) continue
+      this.codes.delete(codeId)
+      this.deps.remote.closePairing(codeId)
+    }
+    const pending = this.deps.remote.pendingDiscovery()
+    if (pending) {
+      for (const deviceId of status.online) {
+        if (this.online.has(deviceId)) continue
+        const device = status.devices.find((entry) => entry.id === deviceId)
+        if (isDiscoveryApprovalDevice(device)) {
+          this.deps.send({ type: 'remote.discovery', event: pending }, deviceId)
+        }
+      }
+    }
+    this.online = onlineSet
     const pendingConfirmation = this.deps.updates?.getStatus().confirmation
     if (
       pendingConfirmation?.initiator.kind === 'remote' &&
@@ -354,11 +391,18 @@ export class HostAdmin {
   }
 
   /**
-   * Discovery approval is restricted to the host itself, so pending discovery requests are not
-   * broadcast to paired devices.
+   * A same-account discovery request started, updated, or closed: deliver it to currently online
+   * paired native mobile and desktop clients (`ios`, `android`, `harmonyos`, `desktop`). Web
+   * browsers and headless daemons never receive discovery approval prompts.
    */
   discoveryChanged(event: DiscoveryRequestEvent): void {
-    void event
+    const status = this.deps.remoteStatus()
+    const onlineSet = new Set(status.online)
+    for (const device of status.devices) {
+      if (!onlineSet.has(device.id)) continue
+      if (!isDiscoveryApprovalDevice(device)) continue
+      this.deps.send({ type: 'remote.discovery', event }, device.id)
+    }
   }
 
   /** A device joined: every other device hears it. */
@@ -451,10 +495,30 @@ export class HostAdmin {
     return part
   }
 
+  /** The paired device record for `deviceId`, if currently paired on this host. */
+  private deviceOf(deviceId: string): PairedDevice | undefined {
+    return this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
+  }
+
+  /** Whether `deviceId` is a paired native client allowed to approve discovery requests. */
+  private canApproveDiscovery(deviceId: string): boolean {
+    return isDiscoveryApprovalDevice(this.deviceOf(deviceId))
+  }
+
+  /** Whether `deviceId` is a paired desktop client allowed to open pairing codes on this daemon. */
+  private canPairDevice(deviceId: string): boolean {
+    return this.deps.remotePair === true && isDesktopPairingDevice(this.deviceOf(deviceId))
+  }
+
+  /** The pairing code id if `deviceId` opened it, otherwise null. */
+  private ownCode(deviceId: string, value: unknown): number | null {
+    const codeId = pairingCode(value)
+    return this.codes.get(codeId) === deviceId ? codeId : null
+  }
+
   /** A paired device's name, for where an answer came from. */
   private deviceNamed(deviceId: string): string {
-    const device = this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
-    return device?.name ?? deviceId.slice(0, 8)
+    return this.deviceOf(deviceId)?.name ?? deviceId.slice(0, 8)
   }
 
   private sharing(): AdminSharing {
@@ -584,14 +648,67 @@ export class HostAdmin {
       }
       case 'remote.status':
         return this.deps.remoteStatus()
-      case 'remote.pair':
-      case 'remote.closePairing':
-      case 'remote.answerPairing':
-        throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
+      case 'remote.pair': {
+        if (!this.canPairDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
+        }
+        let codeId: number | null = null
+        const early: PairingState[] = []
+        const forward = (id: number, pairing: PairingState): void => {
+          if (pairing.state === 'added' || pairing.state === 'void') this.codes.delete(id)
+          this.deps.send({ type: 'remote.pairing', event: { codeId: id, pairing } }, deviceId)
+        }
+        codeId = remote.pair((pairing) => {
+          if (codeId === null) {
+            early.push(pairing)
+            return
+          }
+          forward(codeId, pairing)
+        })
+        if (codeId !== null) {
+          this.codes.set(codeId, deviceId)
+          for (const pairing of early) forward(codeId, pairing)
+        }
+        return codeId
+      }
+      case 'remote.closePairing': {
+        if (!this.canPairDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
+        }
+        const owned = this.ownCode(deviceId, fields(params).codeId)
+        if (owned !== null) {
+          this.codes.delete(owned)
+          remote.closePairing(owned)
+        }
+        return null
+      }
+      case 'remote.answerPairing': {
+        if (!this.canPairDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
+        }
+        const { codeId, add, name } = fields(params)
+        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
+        const owned = this.ownCode(deviceId, codeId)
+        if (owned !== null) remote.answerPairing(owned, add, add ? deviceName(name) : '')
+        return null
+      }
       case 'remote.pendingDiscovery':
-        return remote.pendingDiscovery()
-      case 'remote.answerDiscovery':
-        throw new AdminError('forbidden', t('hostAdmin.discoveryHostOnly'))
+        return this.canApproveDiscovery(deviceId) ? remote.pendingDiscovery() : null
+      case 'remote.answerDiscovery': {
+        if (!this.canApproveDiscovery(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.discoveryHostOnly'))
+        }
+        const { requestId, add, name } = fields(params)
+        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
+        const by = this.deviceNamed(deviceId)
+        const counted = await remote.answerDiscovery(
+          pairingCode(requestId),
+          add,
+          add ? deviceName(name) : '',
+          by,
+        )
+        return counted ? null : 'gone'
+      }
       case 'remote.addReverseHost': {
         const host = parseReverseHost(params)
         if (!host) throw invalid("params must be the calling computer's own host")

@@ -17,6 +17,8 @@ const {
   fromClipboardMock,
   toastMock,
   openBotEditorMock,
+  openBotManageMock,
+  agentPickerMock,
   prepareImageMock,
   localStorageMap,
   platformState,
@@ -38,6 +40,8 @@ const {
     fromClipboardMock: vi.fn(),
     toastMock: vi.fn(),
     openBotEditorMock: vi.fn(),
+    openBotManageMock: vi.fn(),
+    agentPickerMock: vi.fn(),
     prepareImageMock: vi.fn(),
     localStorageMap: storage,
     platformState: { isWeb: false },
@@ -182,6 +186,7 @@ vi.mock('@renderer/stores/view', () => {
     useViewStore,
     shownSidePane: () => null,
     openBotEditor: (...args: unknown[]) => openBotEditorMock(...args),
+    openBotManage: (...args: unknown[]) => openBotManageMock(...args),
     openNewSession: vi.fn(),
     openArtifact: vi.fn(),
     openArtifactTab: vi.fn(),
@@ -259,6 +264,7 @@ vi.mock('@renderer/features/session/composer/editor', () => ({
 vi.mock('@renderer/components/affect/chat-composer', () => ({
   ChatComposer: (props: {
     field?: ReactNode
+    modelSlot?: ReactNode
     send?: ReactNode
     foot?: ReactNode
     addSections?: ComposerAddSection[]
@@ -280,6 +286,7 @@ vi.mock('@renderer/components/affect/chat-composer', () => ({
       'div',
       { 'data-chat-composer': '' },
       props.field,
+      createElement('div', { 'data-model-slot': '' }, props.modelSlot),
       createElement('div', { 'data-send-slot': '' }, props.send),
       props.foot,
     )
@@ -392,8 +399,8 @@ vi.mock('@renderer/features/session/composer/attachment-tray', () => ({
   },
 }))
 
-vi.mock('./bot-projects-chip', () => ({
-  BotProjectsChip: () => createElement('div', { 'data-bot-projects-chip': '' }),
+vi.mock('@renderer/features/session/composer/host-chip', () => ({
+  HostChip: () => null,
 }))
 
 vi.mock('./bot-avatar', () => ({
@@ -402,6 +409,13 @@ vi.mock('./bot-avatar', () => ({
 
 vi.mock('@renderer/components/agents/agent-mark', () => ({
   AgentMark: () => createElement('span', { 'data-agent-mark': '' }),
+}))
+
+vi.mock('./agent-model-picker', () => ({
+  AgentModelPicker: (props: unknown) => {
+    agentPickerMock(props)
+    return createElement('span', { 'data-agent-picker': '' })
+  },
 }))
 
 import {
@@ -625,10 +639,11 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Triage Bot',
     handle: 'triage',
     description: 'Triages bugs and screenshots',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
@@ -762,6 +777,8 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     fromClipboardMock.mockReset()
     toastMock.mockReset()
     openBotEditorMock.mockReset()
+    openBotManageMock.mockReset()
+    agentPickerMock.mockReset()
     prepareImageMock.mockReset()
 
     prepareImageMock.mockResolvedValue({
@@ -833,29 +850,11 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     setDraftAttachments(draft, [])
   })
 
-  function mount(
-    overrideBot: BotView = bot,
-    callbacks?: {
-      onSent?: () => void
-      onQuickDispatch?: () => void
-      onOpenChannels?: () => void
-    },
-  ) {
-    const onSent = callbacks?.onSent ?? vi.fn()
-    const onQuickDispatch = callbacks?.onQuickDispatch ?? vi.fn()
-    const onOpenChannels = callbacks?.onOpenChannels ?? vi.fn()
+  function mount(overrideBot: BotView = bot) {
     root = createRoot(container as unknown as Element)
     flushSync(() => {
-      root!.render(
-        createElement(BotEmptyComposer, {
-          bot: overrideBot,
-          onSent,
-          onQuickDispatch,
-          onOpenChannels,
-        }),
-      )
+      root!.render(createElement(BotEmptyComposer, { bot: overrideBot }))
     })
-    return { onSent, onQuickDispatch, onOpenChannels }
   }
 
   it('pastes clipboard images, displays and removes attachment chips, and sends image-only first turn', async () => {
@@ -867,7 +866,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
       return undefined
     })
 
-    const { onSent } = mount()
+    mount()
     expect(capturedSendDisabled).toBe(true)
 
     const png = new File([new Uint8Array([1, 2, 3])], 'clipboard.png', { type: 'image/png' })
@@ -929,11 +928,10 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     expect(mockSendMain).toHaveBeenCalledWith(bot.id, '', {
       content: [{ type: 'ref', ref: { kind: 'attachment', attachment: uploadedImage } }],
     })
-    expect(onSent).toHaveBeenCalledTimes(1)
     expect(draftAttachments(draft)).toHaveLength(0)
   })
 
-  it('exposes standard file/folder/artifact entries in the + menu alongside Bot shortcuts and picks files', async () => {
+  it('exposes the standard file/folder/artifact entries in the + menu and picks files', async () => {
     const fileAttachment = makeAttachment({
       id: 'att-picked-1',
       type: 'file',
@@ -949,7 +947,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
       return undefined
     })
 
-    const { onQuickDispatch, onOpenChannels } = mount()
+    mount()
     const rowIds = (capturedComposerProps?.addSections ?? []).flatMap((section) =>
       section.rows.map((row) => row.id),
     )
@@ -957,9 +955,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     expect(rowIds).toContain('folder')
     expect(rowIds).toContain('artifact')
     expect(rowIds).toContain('mention')
-    expect(rowIds).toContain('dispatch')
-    expect(rowIds).toContain('channels')
-    expect(rowIds).toContain('edit')
+    expect(rowIds).not.toContain('dispatch')
 
     // Pick files from the + menu.
     flushSync(() => {
@@ -974,14 +970,6 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
       thumb: null,
     })
     expect(draftAttachments(draft)[0]?.attachment).toEqual(fileAttachment)
-
-    // Bot-specific shortcuts remain wired.
-    capturedComposerProps?.onAttach?.('dispatch')
-    capturedComposerProps?.onAttach?.('channels')
-    capturedComposerProps?.onAttach?.('edit')
-    expect(onQuickDispatch).toHaveBeenCalledTimes(1)
-    expect(onOpenChannels).toHaveBeenCalledTimes(1)
-    expect(openBotEditorMock).toHaveBeenCalledWith(bot.id)
   })
 
   it('shows DropOverlay on drag-enter, attaches dropped files, and sends text + attachments together', async () => {
@@ -1125,9 +1113,6 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     expect(capturedEditorDisabled).toBe(true)
     const rows = (capturedComposerProps?.addSections ?? []).flatMap((section) => section.rows)
     expect(rows.find((row) => row.id === 'files')?.disabled).toBe(true)
-    expect(rows.find((row) => row.id === 'dispatch')?.disabled).toBe(true)
-    expect(rows.find((row) => row.id === 'channels')?.disabled).toBeFalsy()
-    expect(rows.find((row) => row.id === 'edit')?.disabled).toBeFalsy()
     expect(capturedEditorSetText).not.toBeNull()
   })
 
@@ -1196,5 +1181,87 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
         { type: 'ref', ref: { kind: 'attachment', attachment: webAttachment } },
       ],
     })
+  })
+
+  it('shows compact grant metadata, omits empty fallback boilerplate, routes the grants link and picks the model in place', () => {
+    mount(
+      makeBot({
+        description: '   ',
+        model: 'opus-4.5',
+        grants: [
+          { kind: 'project', hostId: null, path: '/repo/a', level: 'read' },
+          { kind: 'project', hostId: null, path: '/repo/b', level: 'commands' },
+        ],
+      }),
+    )
+
+    expect(container.textContent).not.toContain('workbench.emptyBody')
+    expect(container.textContent).toContain('workbench.authorizedProjectCount:{"count":2}')
+    expect(container.textContent).toContain(
+      'workbench.maxGrantLevel:{"level":"grants.levels.commands"}',
+    )
+
+    const grantsBtn = findNodes(
+      container,
+      (node) => node.tagName === 'BUTTON' && node.getAttribute('class') === 'kbw-hero__meta-link',
+    )[0]
+    expect(grantsBtn).toBeDefined()
+    flushSync(() => {
+      grantsBtn!.dispatchEvent({ type: 'click' })
+    })
+    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'grants')
+
+    expect(agentPickerMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        value: { agentId: 'claude-code', model: 'opus-4.5', effort: null },
+      }),
+    )
+    expect(openBotManageMock).not.toHaveBeenCalledWith(bot.id, 'advanced')
+  })
+
+  it('shows immediate TurnDots and first-message starting feedback while sendMain is pending and restores composer on error (#3736)', async () => {
+    let rejectSend!: (error: Error) => void
+    mockSendMain.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject
+        }),
+    )
+
+    mount()
+    flushSync(() => {
+      capturedEditorChange?.('Audit the release checklist')
+    })
+    flushSync(() => {
+      capturedSendClick?.()
+    })
+
+    // Immediately switches out of the empty welcome screen into the pending first-message view
+    // with Kettu's 3x3 TurnDots and a disabled starting composer (blocking duplicate sends).
+    const startingView = findNodes(
+      container,
+      (node) => node.getAttribute('data-bot-starting-main') !== null,
+    )
+    expect(startingView).toHaveLength(1)
+    expect(container.textContent).toContain('Audit the release checklist')
+    const turnDots = findNodes(container, (node) => node.getAttribute('data-turn-dots') !== null)
+    expect(turnDots.length).toBeGreaterThanOrEqual(2)
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-chat-composer') !== null),
+    ).toEqual([])
+    expect(mockSendMain).toHaveBeenCalledTimes(1)
+
+    // If sendMain fails, the pending view clears cleanly back to the editable composer with toast + draft restored.
+    rejectSend(new Error('Agent timed out'))
+    await flushMicrotasks(8)
+    flushSync(() => {})
+
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-bot-starting-main') !== null),
+    ).toEqual([])
+    expect(
+      findNodes(container, (node) => node.getAttribute('data-chat-composer') !== null),
+    ).toHaveLength(1)
+    expect(toastMock).toHaveBeenCalledWith('Agent timed out', undefined, { tone: 'warning' })
   })
 })

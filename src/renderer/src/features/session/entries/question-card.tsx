@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { Cancel01Icon, CheckmarkCircle02Icon, LockIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AnsweredQuestion, PendingQuestion, PermissionOption, ToolEntry } from '@shared/thread'
+import type {
+  AgentId,
+  AnsweredQuestion,
+  PendingQuestion,
+  PermissionOption,
+  ToolEntry,
+} from '@shared/thread'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -11,8 +17,10 @@ import {
   type ExperimentMetric,
 } from '@renderer/components/affect/experiment-card'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { codeSpans, respondToPermission, respondToQuestions } from './helpers'
@@ -42,10 +50,21 @@ const plainName = (name: string): string =>
     .join('')
 
 /** What every question card shares: the agent's mark, the waiting tag and the last row's words. */
-function useChoiceCard(sessionId: string) {
+function useChoiceCard(
+  sessionId: string,
+  override?: { agentId?: AgentId | null; hostId?: string | null },
+) {
   const { t } = useTranslation('session')
-  const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const sessionHostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const agentId = override?.agentId !== undefined ? override.agentId : sessionAgentId
+  const hostId = override?.hostId !== undefined ? override.hostId : sessionHostId
+  // A Bot's session asks as the Bot: its avatar and name in the agent's place (unless overridden for an escalated work card).
+  const botRef = useSessionsStore((s) =>
+    override?.agentId !== undefined ? null : (s.byId[sessionId]?.bot ?? null),
+  )
+  const bot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
+  const botName = bot?.name ?? botRef?.botName ?? null
   const labels = useMemo<Partial<ExperimentLabels>>(
     () => ({
       pickOne: t('question.hint.one'),
@@ -57,9 +76,14 @@ function useChoiceCard(sessionId: string) {
     [t],
   )
   return {
+    botName,
     kind: 'choice' as const,
     className: 'ks-question',
-    mark: agentId ? <AgentMark agent={agentId} size={16} hostId={hostId} /> : undefined,
+    mark: bot ? (
+      <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={16} />
+    ) : agentId ? (
+      <AgentMark agent={agentId} size={16} hostId={hostId} />
+    ) : undefined,
     status: { label: t('question.asksYou'), tone: 'amber' as const },
     lead: null,
     trigger: 'click' as const,
@@ -89,17 +113,27 @@ export function QuestionCard({
   ref,
   sessionId,
   entry,
-  agentName,
+  agentName: agent,
   className,
+  agentIdOverride,
+  hostIdOverride,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
   entry: ToolEntry
   agentName: string
   className?: string
+  agentIdOverride?: AgentId | null
+  hostIdOverride?: string | null
 }) {
   const { t } = useTranslation('session')
-  const shared = useChoiceCard(sessionId)
+  const { botName, ...shared } = useChoiceCard(
+    sessionId,
+    agentIdOverride !== undefined
+      ? { agentId: agentIdOverride, hostId: hostIdOverride }
+      : undefined,
+  )
+  const agentName = botName ?? agent
   const permission = entry.permission!
   const questions = permission.questions!
   const count = questions.length
@@ -398,17 +432,27 @@ export function OptionQuestionCard({
   ref,
   sessionId,
   entry,
-  agentName,
+  agentName: agent,
   className,
+  agentIdOverride,
+  hostIdOverride,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
   entry: ToolEntry
   agentName: string
   className?: string
+  agentIdOverride?: AgentId | null
+  hostIdOverride?: string | null
 }) {
   const { t } = useTranslation('session')
-  const shared = useChoiceCard(sessionId)
+  const { botName, ...shared } = useChoiceCard(
+    sessionId,
+    agentIdOverride !== undefined
+      ? { agentId: agentIdOverride, hostId: hostIdOverride }
+      : undefined,
+  )
+  const agentName = botName ?? agent
   const permission = entry.permission!
   const [winner, setWinner] = useState<string | null>(null)
   const { answering, error, away, send } = useAnswering(sessionId)

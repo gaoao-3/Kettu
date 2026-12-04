@@ -35,6 +35,7 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import type { FileSearch } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
@@ -142,39 +143,61 @@ interface FilesPanelProps {
 }
 
 /**
- * Unified Files workspace: open file tabs, directly editable file stage, and bottom review dock on
- * the left; collapsible/resizable file list rail docked on the right (or sliding out as a right
- * drawer on narrow panes that auto-dismisses when clicking file content or blank space).
+ * Unified Files workspace: full-width open file tab bar across the top, with the directly editable
+ * file stage and bottom review dock on the left and a collapsible/resizable file list rail docked
+ * on the right (or sliding out as a right drawer below the tab bar on narrow panes that
+ * auto-dismisses when clicking file content, blank space, or switching tabs).
  */
 export default function FilesPanel(props: FilesPanelProps) {
   return <FilesWorkspace key={`${props.panel}\0${props.projectPath}`} {...props} />
 }
 
+const turnPathKeys = new WeakMap<ThreadState, Map<string, string>>()
+
+/**
+ * The paths of `turnPaths`, each ended by a NUL, kept for each version of the thread: the store
+ * changes on every patch of any session, and the pane renders only when the paths do.
+ */
+function turnPathsKey(replica: ThreadState | null | undefined, projectPath: string): string {
+  if (!replica || replica.order.length === 0) return ''
+  let byProject = turnPathKeys.get(replica)
+  if (!byProject) turnPathKeys.set(replica, (byProject = new Map()))
+  let key = byProject.get(projectPath)
+  if (key === undefined) {
+    key = [...turnPaths(replica, projectPath)].map((path) => `${path}\0`).join('')
+    byProject.set(projectPath, key)
+  }
+  return key
+}
+
+function turnPaths(replica: ThreadState, projectPath: string): Set<string> {
+  const entries = replica.order.map((id) => replica.byId[id])
+  // Walk back to the last user prompt so "This turn" focuses on the latest agent work.
+  let start = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]?.kind === 'user') {
+      start = i
+      break
+    }
+  }
+  const touched = turnChanges(entries.slice(start))
+  const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`
+  const paths = new Set<string>()
+  for (const item of touched) {
+    if (item.deleted) continue
+    const normalized = item.path.replace(/\\/g, '/')
+    if (normalized.startsWith(prefix)) paths.add(normalized.slice(prefix.length))
+    else if (!normalized.startsWith('/')) paths.add(normalized)
+  }
+  return paths
+}
+
 /** Paths touched by the agent in the latest turn of `sessionId`, relative to `projectPath`. */
 function useAgentTurnPaths(sessionId: string | null, projectPath: string): ReadonlySet<string> {
-  const replica = useThreadsStore((s) => (sessionId ? s.replicas[sessionId]?.state : undefined))
-  return useMemo(() => {
-    if (!replica || replica.order.length === 0) return new Set<string>()
-    const entries = replica.order.map((id) => replica.byId[id])
-    // Walk back to the last user prompt so "This turn" focuses on the latest agent work.
-    let start = 0
-    for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i]?.kind === 'user') {
-        start = i
-        break
-      }
-    }
-    const touched = turnChanges(entries.slice(start))
-    const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`
-    const paths = new Set<string>()
-    for (const item of touched) {
-      if (item.deleted) continue
-      const normalized = item.path.replace(/\\/g, '/')
-      if (normalized.startsWith(prefix)) paths.add(normalized.slice(prefix.length))
-      else if (!normalized.startsWith('/')) paths.add(normalized)
-    }
-    return paths
-  }, [replica, projectPath])
+  const key = useThreadsStore((s) =>
+    turnPathsKey(sessionId ? s.replicas[sessionId]?.state : undefined, projectPath),
+  )
+  return useMemo(() => new Set(key ? key.slice(0, -1).split('\0') : []), [key])
 }
 
 function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
@@ -199,21 +222,50 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     return counts
   }, [reviews])
 
+  const hasOpenFiles = fileTabs.length > 0
+
+  const [railPref, setRailPref] = useState<boolean | null>(() => columnOf(columnKey).railOpen)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+
   const wsRef = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
+  const prevWideRef = useRef<boolean | null>(null)
+
+  const syncWidth = useEffectEvent((nextWide: boolean) => {
+    const prevWide = prevWideRef.current
+    prevWideRef.current = nextWide
+    setWide(nextWide)
+    if (prevWide === null || prevWide === nextWide) return
+    if (nextWide) {
+      if (drawerOpen) {
+        setDrawerOpen(false)
+        setRailPref(true)
+        saveColumn(columnKey, { railOpen: true })
+      } else if (hasOpenFiles && railPref === true) {
+        // Widening from a closed narrow drawer with open files keeps reading width instead of
+        // re-opening an older wide rail preference.
+        setRailPref(null)
+        saveColumn(columnKey, { railOpen: null })
+      }
+    } else {
+      setDrawerOpen(false)
+    }
+  })
+
   useEffect(() => {
     const el = wsRef.current
     if (!el) return
-    const check = () => setWide(el.clientWidth >= WIDE_WORKSPACE_PX)
+    const check = () => {
+      if (el.clientWidth === 0) return
+      syncWidth(el.clientWidth >= WIDE_WORKSPACE_PX)
+    }
     check()
     const observer = new ResizeObserver(check)
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
-  const [railPref, setRailPref] = useState<boolean | null>(() => columnOf(columnKey).railOpen)
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const railOpen = wide ? (railPref ?? true) : drawerOpen
+  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen
 
   const toggleRail = () => {
     if (wide) {
@@ -221,7 +273,12 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       setRailPref(next)
       saveColumn(columnKey, { railOpen: next })
     } else {
-      setDrawerOpen((open) => !open)
+      const next = !drawerOpen
+      setDrawerOpen(next)
+      if (!next) {
+        setRailPref(false)
+        saveColumn(columnKey, { railOpen: false })
+      }
     }
   }
 
@@ -293,16 +350,18 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     if (!wide && drawerOpen) setDrawerOpen(false)
   }
 
+  const handleOpenFile = () => {
+    if (!wide) {
+      setDrawerOpen(false)
+    } else if (railPref === null) {
+      // Keep the docked wide rail open after opening a file directly from it in the empty state.
+      setRailPref(true)
+      saveColumn(columnKey, { railOpen: true })
+    }
+  }
+
   const stage = (
     <div className="kp-files-ws__stage" onPointerDown={() => dismissNarrowDrawer()}>
-      <FileTabBar
-        panel={panel}
-        projectPath={projectPath}
-        tabs={fileTabs}
-        activePath={openPath ?? null}
-        railOpen={railOpen}
-        onToggleRail={toggleRail}
-      />
       <div className="kp-files-ws__doc">
         {activeTab ? (
           <ActiveFileDoc
@@ -362,55 +421,66 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       onEdit={setEdit}
       collapsed={collapsed}
       onCollapseAll={() => setCollapsed((count) => count + 1)}
-      onOpenFile={!wide ? () => setDrawerOpen(false) : undefined}
+      onOpenFile={handleOpenFile}
     />
   )
 
   return (
     <PaneBody data-files-panel={projectPath}>
       <div ref={wsRef} className="kp-files-ws">
-        {wide ? (
-          <ResizablePanelGroup
-            orientation="horizontal"
-            defaultLayout={railLayout.defaultLayout}
-            onLayoutChanged={railLayout.onLayoutChanged}
-            className="h-full min-h-0 min-w-0 flex-1"
-          >
-            <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
+        <FileTabBar
+          panel={panel}
+          projectPath={projectPath}
+          tabs={fileTabs}
+          activePath={openPath ?? null}
+          railOpen={railOpen}
+          onToggleRail={toggleRail}
+          onSelectTab={dismissNarrowDrawer}
+        />
+        <div className="kp-files-ws__body">
+          {wide ? (
+            <ResizablePanelGroup
+              orientation="horizontal"
+              defaultLayout={railLayout.defaultLayout}
+              onLayoutChanged={railLayout.onLayoutChanged}
+              className="h-full min-h-0 min-w-0 flex-1"
+            >
+              <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
+                {stage}
+              </ResizablePanel>
+              {railOpen && (
+                <>
+                  <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
+                  <ResizablePanel
+                    id="files-rail"
+                    defaultSize="236px"
+                    minSize={180}
+                    maxSize={380}
+                    groupResizeBehavior="preserve-pixel-size"
+                    className="min-w-0"
+                  >
+                    <aside className="kp-rail" aria-label={t('panel.title')}>
+                      {rail}
+                    </aside>
+                  </ResizablePanel>
+                </>
+              )}
+            </ResizablePanelGroup>
+          ) : (
+            <>
               {stage}
-            </ResizablePanel>
-            {railOpen && (
-              <>
-                <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
-                <ResizablePanel
-                  id="files-rail"
-                  defaultSize="236px"
-                  minSize={180}
-                  maxSize={380}
-                  groupResizeBehavior="preserve-pixel-size"
-                  className="min-w-0"
+              {drawerOpen && (
+                <aside
+                  className="kp-rail kp-rail--drawer"
+                  aria-label={t('panel.title')}
+                  onPointerDown={(event) => event.stopPropagation()}
                 >
-                  <aside className="kp-rail" aria-label={t('panel.title')}>
-                    {rail}
-                  </aside>
-                </ResizablePanel>
-              </>
-            )}
-          </ResizablePanelGroup>
-        ) : (
-          <div className="relative flex min-h-0 min-w-0 flex-1">
-            {stage}
-            {drawerOpen && (
-              <aside
-                className="kp-rail kp-rail--drawer"
-                aria-label={t('panel.title')}
-                onPointerDown={(event) => event.stopPropagation()}
-              >
-                {rail}
-              </aside>
-            )}
-          </div>
-        )}
+                  {rail}
+                </aside>
+              )}
+            </>
+          )}
+        </div>
       </div>
       <ReplacePrompt panel={panel} />
     </PaneBody>

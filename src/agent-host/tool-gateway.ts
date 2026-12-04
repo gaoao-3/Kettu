@@ -1,8 +1,17 @@
 // The short tool list for an agent that drops MCP tools past a budget of its own and cannot call a
 // dropped one, as agy 1.5.14 over ACP: a core of Kettu's tools declared as they are, and one tool
 // that runs any other. agy drops the largest tools first, so the gateway is the smallest listed.
+// An agent that declares every tool it is given gets all but the tools that act only when the
+// user asks, which the same gateway runs.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+
+/**
+ * How Kettu's server lists its tools to an agent: `all` for one that declares MCP tools only as
+ * it needs them; `core` and the gateway to the rest for one that drops tools past a budget;
+ * `tiered`, all but the tools that act only when the user asks, for one that declares every tool.
+ */
+export type ToolListing = 'all' | 'core' | 'tiered'
 
 export const GATEWAY_TOOL = 'call_kettu_tool'
 /** Finds a tool by words, among Kettu's and the servers behind the gateway. */
@@ -35,6 +44,25 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   'suggest_workflow',
   'browser_navigate',
   'device_list',
+])
+
+/**
+ * Tools declared directly on gateway agents (such as Antigravity) inside workflow step sessions.
+ * Keeps `report_step`, `pick_step_agents`, and `create_artifact_from_type` within the 16,800-byte
+ * declaration budget while leaving session orchestration, plan, and memory tools behind the gateway.
+ */
+export const STEP_CORE_TOOLS: ReadonlySet<string> = new Set([
+  'read_kettu_guide',
+  'list_skills',
+  'create_artifact',
+  'create_artifact_from_type',
+  'update_artifact',
+  'read_artifact',
+  'list_artifacts',
+  'browser_navigate',
+  'device_list',
+  'report_step',
+  'pick_step_agents',
 ])
 
 export const GATEWAY: Tool = {
@@ -87,8 +115,29 @@ export function declared(tool: Tool): { name: string; description?: string; inpu
  * servers behind the gateway, the gateway that names them and the search.
  */
 export function gatewayList(tools: readonly Tool[], servers = false): Tool[] {
-  const core = tools.filter((tool) => CORE_TOOLS.has(tool.name))
+  const allowed = tools.some((tool) => tool.name === 'report_step') ? STEP_CORE_TOOLS : CORE_TOOLS
+  const core = tools.filter((tool) => allowed.has(tool.name))
   return servers ? [...core, GATEWAY_WITH_SERVERS, FIND] : [...core, GATEWAY]
+}
+
+/**
+ * The tiered list: every tool but those `behind` says to hold back, and a gateway that names them
+ * all, so the agent knows they exist without their descriptions and arguments.
+ */
+export function tieredList(tools: readonly Tool[], behind: (tool: Tool) => boolean): Tool[] {
+  const held = tools.filter(behind)
+  if (held.length === 0) return [...tools]
+  const listed = tools.filter((tool) => !behind(tool))
+  return [
+    ...listed,
+    {
+      ...GATEWAY,
+      description:
+        `Runs these Kettu tools, which act only when the user asks and are not in your function ` +
+        `list: ${held.map((tool) => tool.name).join(', ')}. Leave out arguments to read a tool's ` +
+        'description and arguments first.',
+    },
+  ]
 }
 
 export type GatewayInput =

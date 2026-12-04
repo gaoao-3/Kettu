@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
-  FlowIcon,
   GitBranchIcon,
   GitCommitIcon,
-  Message01Icon,
   PlayIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
@@ -74,7 +72,7 @@ import {
   usePlanReadings,
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
-import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -163,7 +161,6 @@ import { applyRole, suggestedAgent, toggleRole, useRoleChoice } from './new-sess
 import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
-  chooseNewSessionMode,
   chooseWorkflowPermissionMode,
   resolveWorkflowSelection,
   taskStarted,
@@ -172,6 +169,7 @@ import {
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { WorkflowModelPicker } from './new-session/workflow-model-picker'
+import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
@@ -181,6 +179,8 @@ import {
 } from './new-session/worktree-base'
 import {
   resolveSelectedWorktreeRepos,
+  resolveWorktreeBaseInfo,
+  resolveWorktreeBaseRepo,
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
@@ -282,51 +282,9 @@ export function NewSessionView({
         )}
       </TopBar>
       <ColumnScroller className="flex flex-col pb-(--top-bar)">
-        <section className="ui-as-start" data-phase="start">
+        <section className="ui-as-start kettu-start" data-phase="start">
           <StartStyles />
-          {inWorkflowMode ? (
-            <h1 className="ui-as-start__title">{t('newSession.workflow.heroTitle')}</h1>
-          ) : (
-            <WelcomeHeading />
-          )}
-          {taskPathForMode && (
-            <div
-              role="tablist"
-              aria-label={t('newSession.workflow.modeSwitch')}
-              className="mb-3 inline-flex items-center gap-0.5 rounded-[10px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!inWorkflowMode}
-                onClick={() => chooseNewSessionMode(taskPathForMode, 'chat')}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[7.5px] px-3.5 text-meta transition-all',
-                  !inWorkflowMode
-                    ? 'bg-surface font-medium text-primary shadow-xs'
-                    : 'text-secondary hover:text-primary',
-                )}
-              >
-                <Glyph icon={Message01Icon} size={13} />
-                <span>{t('newSession.workflow.chat')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={inWorkflowMode}
-                onClick={() => chooseNewSessionMode(taskPathForMode, 'workflow')}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[7.5px] px-3.5 text-meta transition-all',
-                  inWorkflowMode
-                    ? 'bg-surface font-medium text-primary shadow-xs'
-                    : 'text-secondary hover:text-primary',
-                )}
-              >
-                <Glyph icon={FlowIcon} size={13} />
-                <span>{t('newSession.workflow.label')}</span>
-              </button>
-            </div>
-          )}
+          <WelcomeHeading />
           <DraftComposer
             paneId={paneId}
             agentId={agentId}
@@ -442,13 +400,15 @@ function DraftComposer({
   const projectPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
   const folderMissing =
     !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
+  const sending = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
   const box = usePromptBox({
     draft: NEW_SESSION_DRAFT,
     sessionId: null,
     projectPath,
     noProject: inScratch,
     hostId,
-    disabled: false,
+    disabled: submitting,
     onActivity: noteActivity,
   })
   const { attachments, artifacts, editor } = box
@@ -480,6 +440,16 @@ function DraftComposer({
         : [],
     [multiRepoWorktree, repoCandidates, userPickedRepos, defaultRepoSetting],
   )
+  const worktreeBaseRepo = useMemo(
+    () =>
+      resolveWorktreeBaseRepo({
+        projectPath: workingPath,
+        multiRepo: multiRepoWorktree,
+        selectedRepos: selectedWorktreeRepos,
+      }),
+    [workingPath, multiRepoWorktree, selectedWorktreeRepos],
+  )
+  const worktreeBaseStatus = useWorktreeStatus(worktreeBaseRepo ?? '')
   const canUseWorktree = !!gitStatus || (multiRepoWorktree && repoCandidates.length > 0)
   const plainProjectRoot =
     multiRepoWorktree &&
@@ -545,18 +515,20 @@ function DraftComposer({
   const libraryPendingApproval =
     selection?.kind === 'library' &&
     workflows.entries.some((e) => e.id === selection.workflowId && !usableWorkflow(e))
-  const canSend = workflowMode
-    ? aiGenerateMode
-      ? !!effectiveWorkflowAgentId && !!taskProject && holdsMessage && !held
-      : !!effectiveWorkflowAgentId &&
-        !!taskProject &&
-        (!!workflow || !!marketTarget) &&
-        !libraryPendingApproval &&
-        holdsMessage &&
-        !held &&
-        attachments.length === 0 &&
-        !firstOff
-    : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos
+  const canSend =
+    !submitting &&
+    (workflowMode
+      ? aiGenerateMode
+        ? !!effectiveWorkflowAgentId && !!taskProject && holdsMessage && !held
+        : !!effectiveWorkflowAgentId &&
+          !!taskProject &&
+          (!!workflow || !!marketTarget) &&
+          !libraryPendingApproval &&
+          holdsMessage &&
+          !held &&
+          attachments.length === 0 &&
+          !firstOff
+      : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos)
   const parentConfig = useSessionView(parent?.id ?? '')?.config
   const cachedEntry = useAgentOptionsStore((s) =>
     agentId ? optionsOn(s, hostId)[agentId] : undefined,
@@ -586,7 +558,6 @@ function DraftComposer({
   // A used-up window of another model does not hold the picked one back.
   const tightest = limits ? tightestLimit(limitsForModel(limits, model), now) : null
   const reached = tightest?.state === 'reached' ? tightest : null
-  const sending = useRef(false)
   // An agent that must sign in first opens no session until it has, which is known once this
   // computer's agents are read after launch.
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
@@ -687,6 +658,7 @@ function DraftComposer({
     const activeAgentId = workflowMode ? effectiveWorkflowAgentId : agentId
     if (!canSend || !activeAgentId || sending.current) return
     sending.current = true
+    setSubmitting(true)
     try {
       try {
         await settleOptions(hostId, activeAgentId)
@@ -778,12 +750,26 @@ function DraftComposer({
         ).map((ref) => ({ type: 'ref' as const, ref: { kind: 'plugin' as const, ...ref } })),
       ]
       // A worktree chosen before the project's status is read is still a worktree.
+      const resolvedBaseStatus =
+        worktreeBaseRepo && sameRepoPath(worktreeBaseRepo, workingPath)
+          ? (gitStatus ?? worktreeBaseStatus)
+          : worktreeBaseStatus
+      const defaultWorktreeBase = multiRepoWorktree
+        ? resolveWorktreeBaseInfo({
+            repoPath: worktreeBaseRepo,
+            status: resolvedBaseStatus,
+            candidates: repoCandidates,
+          }).current
+        : gitStatus
+          ? currentBase(gitStatus)
+          : null
       const worktree =
         workingPath && !inScratch
           ? worktreeRequest(
               workingPath,
-              gitStatus ? currentBase(gitStatus) : null,
+              defaultWorktreeBase,
               multiRepoWorktree ? selectedWorktreeRepos : undefined,
+              worktreeBaseRepo,
             )
           : null
       void startNewSession(
@@ -795,9 +781,11 @@ function DraftComposer({
         worktree,
         role?.ref ?? null,
         hostId,
+        paneId,
       )
     } finally {
       sending.current = false
+      setSubmitting(false)
     }
   }
 
@@ -1070,21 +1058,28 @@ function DraftComposer({
                   <button
                     type="button"
                     disabled={!canSend}
+                    aria-busy={submitting || undefined}
                     onClick={() => void send()}
                     className={cn(
-                      'inline-flex h-7.5 items-center gap-1.5 rounded-full px-3 text-meta font-medium transition-colors',
+                      'kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full text-meta font-medium transition-colors',
                       canSend
                         ? 'bg-(--control-on-tint) text-(--control-on) hover:bg-[color-mix(in_srgb,var(--control-on)_14%,transparent)]'
                         : 'bg-subtle text-tertiary opacity-60',
                     )}
                   >
-                    <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
+                    {submitting ? (
+                      <TurnDots phase="working" />
+                    ) : (
+                      <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
+                    )}
                     <span>
-                      {aiGenerateMode
-                        ? t('newSession.workflow.ctaGenerate')
-                        : marketTarget
-                          ? t('newSession.workflow.ctaAddAndStart')
-                          : t('newSession.workflow.ctaStart')}
+                      {submitting
+                        ? t('agentStart.sending')
+                        : aiGenerateMode
+                          ? t('newSession.workflow.ctaGenerate')
+                          : marketTarget
+                            ? t('newSession.workflow.ctaAddAndStart')
+                            : t('newSession.workflow.ctaStart')}
                     </span>
                   </button>
                 </TooltipTrigger>
@@ -1095,6 +1090,7 @@ function DraftComposer({
                 <TooltipTrigger render={<span className="kettu-send-wrap" />}>
                   <SendButton
                     disabled={!canSend}
+                    busy={submitting}
                     label={t('newSession.send')}
                     onClick={() => void send()}
                   />
@@ -1180,6 +1176,17 @@ function DraftComposer({
                   !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
                 )}
               </span>
+              {!parent && (
+                <ModeSwitch
+                  taskPath={taskPath}
+                  mode={sessionMode}
+                  blocked={
+                    folderMissing
+                      ? t('newSession.missingLine')
+                      : t('newSession.workflow.needsProject')
+                  }
+                />
+              )}
             </div>
           }
         />
@@ -1195,6 +1202,19 @@ function DraftComposer({
         </div>
       )}
       <div className="kettu-start__notes">
+        {submitting && (
+          <div role="status" className="ks-status mt-0 px-[11px]">
+            <TurnDots phase="working" />
+            <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
+              {t('agentStart.sending')}
+              <span
+                className="ks-status__glint"
+                aria-hidden="true"
+                data-text={t('agentStart.sending')}
+              />
+            </span>
+          </div>
+        )}
         {(projectError || folderMissing) && (
           <p className="kettu-start__error" title={projectError ?? undefined}>
             {projectError ?? t('newSession.missingLine')}

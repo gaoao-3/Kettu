@@ -32,6 +32,7 @@ import {
   type ExportedFile,
   isArtifactTypeName,
 } from '@shared/artifact-types'
+import type { SheetResults } from '@shared/artifact-sheet'
 import type {
   ArtifactBrief,
   ArtifactContentResult,
@@ -55,6 +56,10 @@ import {
 import { isControlOutcome, type ControlOutcome } from '@shared/control'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { isMediaType, MEDIA_TOKEN, type MediaGrantRecord } from '@shared/media'
+import {
+  isNotificationSoundScenario,
+  type NotificationSoundScenario,
+} from '@shared/notification-sounds'
 import { electronNodeRuntime } from '@shared/node-runtime'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
@@ -146,11 +151,14 @@ export interface AgentHostDeps {
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
   pluginSecret?: (pluginId: unknown, key: unknown, value: unknown) => Promise<string | null>
+  /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
+  botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   onAttention(message: Extract<HostToMain, { type: 'host:attention' }>): void
+  onSound?(scenario: NotificationSoundScenario): void
   /** What waits for the user by session, and a session seen, for the devices' notifications. */
   onWaiting?(sessions: Record<string, string[]>): void
   onLiveActivity?(activity: Extract<HostToMain, { type: 'host:live-activity' }>['activity']): void
@@ -168,6 +176,7 @@ export interface AgentHostDeps {
   onMediaRevoke(sessionId: string | null): void
   /** Whether any routine run is starting or running, for keeping the computer awake. */
   onRoutinesWorking(working: boolean): void
+  onBotWorkWorking(working: boolean): void
   /** The host started and answers requests, at launch and after each restart. */
   onReady?(): void
   /** The host stopped or crashed; it may start again, and `onReady` says when. */
@@ -901,6 +910,8 @@ export class AgentHost {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
+    results?: unknown,
   ): Promise<ArtifactExportResult> {
     if (this.host.state !== 'ready') return Promise.resolve(failedExport())
     const requestId = this.nextExportId++
@@ -915,7 +926,15 @@ export class AgentHost {
         resolve(result)
       })
       if (
-        !this.host.post({ type: 'host:artifact-export-request', requestId, id, version, format })
+        !this.host.post({
+          type: 'host:artifact-export-request',
+          requestId,
+          id,
+          version,
+          format,
+          ...(sheet !== undefined && { sheet }),
+          ...(results !== undefined && { results: results as SheetResults }),
+        })
       ) {
         this.exportRequests.get(requestId)?.(failedExport())
         this.exportRequests.delete(requestId)
@@ -1067,6 +1086,17 @@ export class AgentHost {
         ).then((error) => this.host.post({ type: 'plugin-secret-result', callId, error }))
         break
       }
+      case 'host:bot-webhook-secret': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.botWebhookSecret
+        void (
+          run
+            ? run(message.entryId, message.value)
+            : Promise.resolve('This build keeps no secrets for webhook entries.')
+        ).then((error) => this.host.post({ type: 'bot-webhook-secret-result', callId, error }))
+        break
+      }
       case 'host:settings-call': {
         const { callId } = message
         if (!Number.isSafeInteger(callId)) break
@@ -1161,6 +1191,9 @@ export class AgentHost {
       case 'host:attention':
         this.deps.onAttention(message)
         break
+      case 'host:sound':
+        if (isNotificationSoundScenario(message.scenario)) this.deps.onSound?.(message.scenario)
+        break
       case 'host:badge':
         if (typeof message.count === 'number') this.deps.onBadge(message.count)
         break
@@ -1184,6 +1217,9 @@ export class AgentHost {
         break
       case 'host:routines-working':
         if (typeof message.working === 'boolean') this.deps.onRoutinesWorking(message.working)
+        break
+      case 'host:bot-work-working':
+        if (typeof message.working === 'boolean') this.deps.onBotWorkWorking(message.working)
         break
       case 'host:busy': {
         const resolve = this.busyRequests.get(message.requestId)
@@ -1391,6 +1427,7 @@ export class AgentHost {
     this.deps.onMediaRevoke(null)
     this.deps.onServicePort?.(null)
     this.deps.onRoutinesWorking(false)
+    this.deps.onBotWorkWorking(false)
     this.deps.onBadge(0)
     this.deps.onBusy({ running: 0, waiting: 0 })
     for (const resolve of this.frameRequests.values()) resolve(null)

@@ -156,6 +156,23 @@ vi.mock('@renderer/stores/view', () => ({
   openNewSession: vi.fn(),
   openRoutine: vi.fn(),
   openSession: vi.fn(),
+  openBotManage: vi.fn(),
+  closeBotManage: vi.fn(),
+  botPanel: (botId: string) => `bot:${botId}`,
+  addSideTab: vi.fn(),
+  toggleSidePane: vi.fn(),
+}))
+
+vi.mock('@renderer/features/shell/header-tools', () => ({
+  SidePanelButton: () => null,
+}))
+
+vi.mock('./agent-model-picker', () => ({
+  AgentModelPicker: () => null,
+}))
+
+vi.mock('@renderer/features/shell/side-panel-area', () => ({
+  SidePanelArea: ({ children }: { children: unknown }) => children,
 }))
 
 vi.mock('@renderer/features/marketplace/plugin-hooks', () => ({
@@ -166,7 +183,7 @@ vi.mock('@renderer/features/session/session-view', () => ({
   SessionView: () => null,
 }))
 
-import BotWorkbench from './bot-workbench'
+import { BotTopBar } from './bot-workbench'
 
 const LOCAL_HOST: BotHostTarget = {
   hostId: null,
@@ -185,10 +202,11 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     name: 'Release Coordinator',
     handle: 'release',
     description: 'Tracks releases',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
@@ -210,6 +228,17 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     lastActivityAt: null,
     ...overrides,
   }
+}
+
+function topBar(bot: BotView) {
+  return createElement(BotTopBar, {
+    bot,
+    hostName: 'MacBook Pro',
+    panel: bot.mainSessionId ?? `bot:${bot.id}`,
+    projectPath: null,
+    viewing: null,
+    onView: () => {},
+  })
 }
 
 describe('BotWorkbench main conversation history menu (#3394)', () => {
@@ -246,7 +275,7 @@ describe('BotWorkbench main conversation history menu (#3394)', () => {
 
   it('opens the history menu with real Base UI Menu.GroupLabel without throwing MenuGroupContext missing (Base UI error #31)', () => {
     forceMenusOpen = true
-    const html = renderToStaticMarkup(createElement(BotWorkbench, { botId: 'bot-history-1' }))
+    const html = renderToStaticMarkup(topBar(makeBotView()))
 
     const groupIdx = html.indexOf('data-slot="dropdown-menu-group"')
     const labelIdx = html.indexOf('data-slot="dropdown-menu-label"')
@@ -265,7 +294,7 @@ describe('BotWorkbench main conversation history menu (#3394)', () => {
     mockBotsState.byId = { [bot.id]: bot }
     forceMenusOpen = true
 
-    const html = renderToStaticMarkup(createElement(BotWorkbench, { botId: bot.id }))
+    const html = renderToStaticMarkup(topBar(bot))
     expect(html).toContain('data-slot="dropdown-menu-group"')
     expect(html).toContain('data-slot="dropdown-menu-label"')
     expect(html).toContain(enBots.workbench.newMainThreadState)
@@ -274,17 +303,26 @@ describe('BotWorkbench main conversation history menu (#3394)', () => {
 
   it('renders cleanly when closed and hides the history trigger when no archived main threads exist', () => {
     forceMenusOpen = false
-    const withHistoryHtml = renderToStaticMarkup(
-      createElement(BotWorkbench, { botId: 'bot-history-1' }),
-    )
+    const withHistoryHtml = renderToStaticMarkup(topBar(makeBotView()))
     expect(withHistoryHtml).toContain(`aria-label="${enBots.workbench.mainHistory}"`)
 
     mockArchivedMainThreads = []
     forceMenusOpen = true
-    const withoutHistoryHtml = renderToStaticMarkup(
-      createElement(BotWorkbench, { botId: 'bot-history-1' }),
-    )
+    const withoutHistoryHtml = renderToStaticMarkup(topBar(makeBotView()))
     expect(withoutHistoryHtml).not.toContain(`aria-label="${enBots.workbench.mainHistory}"`)
-    expect(withoutHistoryHtml).toContain(enBots.editBot)
+    expect(withoutHistoryHtml).toContain(`aria-label="${enBots.page.settings}"`)
+  })
+
+  it('hides New topic on a fresh Bot without a main conversation and separates top-bar actions cleanly', () => {
+    mockArchivedMainThreads = []
+    const freshHtml = renderToStaticMarkup(topBar(makeBotView({ mainSessionId: null })))
+    expect(freshHtml).toContain('class="app-region-no-drag flex items-center kbw-bar-actions"')
+    expect(freshHtml).not.toContain('kp-bar-tools')
+    expect(freshHtml).not.toContain(enBots.resetMain)
+    expect(freshHtml).toContain(`aria-label="${enBots.page.settings}"`)
+
+    const activeHtml = renderToStaticMarkup(topBar(makeBotView()))
+    expect(activeHtml).toContain(enBots.resetMain)
+    expect(activeHtml).toContain(`aria-label="${enBots.page.settings}"`)
   })
 })

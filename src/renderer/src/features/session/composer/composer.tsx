@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
@@ -71,6 +71,7 @@ import {
   pairedHostTargets,
 } from './cross-host-delegation'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
+import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
@@ -90,7 +91,7 @@ import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { CACHE_NOTICE_MIN_TOKENS, CacheDropNotice, CacheNotice } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
-import { SessionPlace } from './session-place'
+import { BotLevelLink, SessionPlace } from './session-place'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
@@ -108,7 +109,6 @@ import { holdingLimit, limitsForModel, modelOptionForValue } from '@shared/plan-
 import { useNow } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { BotProjectsChip } from '@renderer/features/bots/bot-projects-chip'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
@@ -142,22 +142,23 @@ export function Composer({
   agentName: ownName,
   mustSwitch = false,
   floatingBoardVisible = false,
+  top,
 }: {
   session: SessionView
   agentName: string
   mustSwitch?: boolean
   /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
   floatingBoardVisible?: boolean
+  /** Rows in the tray above the input: the queue and who is operating. */
+  top?: ReactNode
 }) {
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
-  const hideTrayPlace = isBotMain || floatingBoardVisible
+  const hideTrayPlace = floatingBoardVisible
   const botsById = useBotsStore((s) => s.byId)
-  // Bot 主对话时解析所属 Bot，用于在输入区左下工具栏挂载受管项目速选芯片
-  const mainBot = isBotMain && session.bot?.botId ? (botsById[session.bot.botId] ?? null) : null
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
@@ -335,7 +336,8 @@ export function Composer({
   )
   const openCrossHostDialog = () => {
     if (starting) return
-    setCrossHostInitialTask(box.editor.current?.text() ?? box.source.text)
+    const raw = box.editor.current?.text() ?? box.source.text
+    setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     setCrossHostOpen(true)
   }
   /** Whether a message can go now, as it is or into the queue. */
@@ -409,7 +411,8 @@ export function Composer({
   const commands = useSlashCommands(hostId, builtin, session.commands)
   const askBeside = (): boolean => {
     if (!sideOn) return false
-    const question = sideQuestionOf(box.editor.current?.text() ?? box.source.text)
+    const raw = box.editor.current?.text() ?? box.source.text
+    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (question === null) return false
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
       setError(t('attachments.sideNoAttachments'))
@@ -520,7 +523,7 @@ export function Composer({
   const handoffToBot = (): boolean => {
     if (isBotMain) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const parsed = parseLeadingBotMention(raw)
+    const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (!parsed || !parsed.body) return false
     const target = botByHandle(useBotsStore.getState().byId, parsed.handle)
     if (!target) return false
@@ -570,11 +573,12 @@ export function Composer({
   // The comments stay in the composer until the message is sent, and with it when it fails.
   const takeContent = () => {
     const taken = box.take()
+    const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
-    const withBrowser = formatBrowserAnnotationsPrompt(taken.prompt, taken.browserAnnotations)
+    const withBrowser = formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations)
     const withArtifacts = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
-    const sent = selection && taken.prompt.trim() ? selection : null
+    const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
     const text = commentsMessage(comments, prompt)
@@ -583,7 +587,7 @@ export function Composer({
       comments.length > 0
         ? {
             count: comments.length,
-            text: (taken.prompt.trim() || comments[0]!.comment).slice(0, QUEUED_COMMENTS_TEXT),
+            text: (expandedPrompt.trim() || comments[0]!.comment).slice(0, QUEUED_COMMENTS_TEXT),
           }
         : null
     const content: UserContent[] = [
@@ -894,7 +898,12 @@ export function Composer({
   }
 
   // The idle line, which the agent's guess at the next message takes the place of.
-  const idleLine = t('prompt.placeholder.ask')
+  const botName = isBotMain
+    ? ((session.bot ? botsById[session.bot.botId]?.name : undefined) ?? session.bot?.botName ?? '')
+    : ''
+  const idleLine = isBotMain
+    ? tBots('page.placeholder', { name: botName })
+    : t('prompt.placeholder.ask')
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })
     : activeDelegate && delegateName
@@ -1187,7 +1196,6 @@ export function Composer({
         start={
           !starting && (
             <>
-              {isBotMain && mainBot && <BotProjectsChip bot={mainBot} />}
               {leftOthers.map((o) => (
                 <OptionMenu key={o.id} option={o} onSelect={set} />
               ))}
@@ -1244,13 +1252,18 @@ export function Composer({
           discardRecording: t('controls.discardRecording'),
           useRecording: t('controls.useRecording'),
         }}
+        top={top}
         foot={
           <div className="ui-as-composer__tray kettu-tray">
             <TrayStyles />
             {!hideTrayPlace && (
               <span className="kettu-tray__group">
                 <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
-                <BranchTrayLink projectPath={folder} sessionId={sessionId} />
+                {isBotMain ? (
+                  <BotLevelLink />
+                ) : (
+                  <BranchTrayLink projectPath={folder} sessionId={sessionId} />
+                )}
               </span>
             )}
             {shownError && (

@@ -53,8 +53,10 @@ import {
 } from '@shared/remote/host-admin'
 import {
   hostDisplayName,
+  parseClientRelayNodes,
   parseHostPairingState,
   parseHostStatus,
+  type ClientRelayNodes,
   type HostPairingState,
   type HostStatus as KnownHostStatus,
   type SshAddress,
@@ -192,6 +194,8 @@ export interface HostsOptions {
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
   pluginSecret?(pluginId: unknown, key: unknown, value: unknown): Promise<string | null>
+  /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
+  botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
@@ -238,6 +242,8 @@ export interface HostsOptions {
   discoveryChanged?(event: DiscoveryRequestEvent): void
   /** A device that was not paired was added, by any path. */
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
+  /** An official relay refused the active credential (4401); parent refreshes if still current. */
+  relayUnauthorized?(token: string): void
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
@@ -250,6 +256,7 @@ export class Hosts {
   private readonly pluginHost: PluginHost
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
+  private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
   private nextHostPair = 1
@@ -269,6 +276,8 @@ export class Hosts {
   private sentLocale: Locale
   /** The relay, as the remote host was last told, in JSON. */
   private sentRelay: string | null = null
+  /** The client relay preference, as the remote host was last told. */
+  private sentRelayPreference: string | null = null
   private resetting: Promise<void> | null = null
   private sshPort: number | null
   /** The direct settings the remote host was last given, as JSON. */
@@ -563,6 +572,13 @@ export class Hosts {
       onMessage: (message) => this.receiveRemote(message),
       onExit: () => {
         this.setRemoteStatus(null)
+        if (this.relayNodesState) {
+          this.relayNodesState = {
+            ...this.relayNodesState,
+            official: this.relayNodesState.official.map((node) => ({ ...node, inUse: false })),
+            own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
+          }
+        }
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -679,18 +695,29 @@ export class Hosts {
   relayChanged(): void {
     const relay = this.relayInit()
     const sent = JSON.stringify(relay)
-    if (sent === this.sentRelay) return
-    if (
-      this.remote.post({
-        type: 'remote-host:relay',
-        enabled: relay.enabled,
-        own: relay.own,
-        regions: relay.regions,
-      })
-    ) {
-      this.sentRelay = sent
+    if (sent !== this.sentRelay) {
+      if (
+        this.remote.post({
+          type: 'remote-host:relay',
+          enabled: relay.enabled,
+          own: relay.own,
+          regions: relay.regions,
+        })
+      ) {
+        this.sentRelay = sent
+      }
     }
+    this.directChanged()
     for (const listener of [...this.statusListeners]) listener()
+  }
+
+  /** Tells the remote host when the client-side relay preference changed; each start reads it. */
+  relayPreferenceChanged(): void {
+    const preference = this.settings().remote.relayPreference
+    if (preference === this.sentRelayPreference) return
+    if (this.remote.post({ type: 'remote-host:relay-preference', preference })) {
+      this.sentRelayPreference = preference
+    }
   }
 
   /** The account the remote host was last told of, which each start reads anew. */
@@ -726,6 +753,11 @@ export class Hosts {
   /** Tries every relay now, after a conflict or an error. */
   retryRelay(): void {
     this.remote.post({ type: 'remote-host:relay-retry' })
+  }
+
+  /** The computer woke from sleep or the wall clock jumped: wakes relay and host connections. */
+  resume(): void {
+    this.remote.post({ type: 'remote-host:resume' })
   }
 
   /** Measures latency to every official relay region and refreshes host region status. */
@@ -956,6 +988,7 @@ export class Hosts {
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     const settings = this.settings()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
     // `general.thinkingTranslationModel` and the language, which `reachesHost` leaves.
     if (reachesHost(changed) || changed.has('general')) {
       this.agent.post({
@@ -975,6 +1008,7 @@ export class Hosts {
       this.directChanged()
       this.terminalChanged()
       this.relayChanged()
+      this.relayPreferenceChanged()
       this.discoverableChanged()
       const name = this.hostName()
       if (name !== this.sentHostName && this.remote.post({ type: 'remote-host:host-name', name })) {
@@ -1092,9 +1126,14 @@ export class Hosts {
     this.remote.post({ type: 'remote-host:pair-answer', codeId, add, name })
   }
 
-  /** 返回本 daemon 当前已配对的出向远端主机列表。 */
+  /** Outbound paired hosts reported by the remote host. */
   knownHosts(): KnownHostStatus[] {
     return [...this.remoteHosts]
+  }
+
+  /** Client-side relay selection snapshot from the remote host, when reported. */
+  relayNodes(): ClientRelayNodes | undefined {
+    return this.relayNodesState
   }
 
   /** 统计已配对且未移除的出向远端主机总数与当前在线数。 */
@@ -1251,10 +1290,11 @@ export class Hosts {
     return this.remoteStatus?.direct ?? null
   }
 
-  /** The direct connections as the remote host applies them, held on while no relay is used. */
+  /** The direct connections as the remote host applies them, held on while no relay is usable. */
   private direct(): DirectSettings {
     const { direct, relay, ownRelayEnabled, ownRelay } = this.settings().remote
-    const relayUsed = (relay && this.options.signedIn()) || (ownRelayEnabled && ownRelay !== null)
+    const hasOwn = ownRelayEnabled && ownRelay !== null && this.options.accessKey() !== null
+    const relayUsed = (relay && this.options.signedIn()) || hasOwn
     return relayUsed ? direct : { ...direct, enabled: true }
   }
 
@@ -1306,7 +1346,7 @@ export class Hosts {
 
   /** The name devices show for this computer: the owner's, or the system's. */
   private hostName(): string {
-    return this.settings().remote.name ?? this.options.hostName
+    return this.settings().remote.name?.trim() || this.options.hostName
   }
 
   private initHostName(): string {
@@ -1530,11 +1570,14 @@ export class Hosts {
   private initRelay(): RelayInit {
     const relay = this.relayInit()
     this.sentRelay = JSON.stringify(relay)
+    const preference = this.settings().remote.relayPreference
+    this.sentRelayPreference = preference
     return {
       url: this.options.relayUrl,
       enabled: relay.enabled,
       own: relay.own,
       regions: relay.regions,
+      preference,
       token: this.token,
       relayToken: this.relayToken,
       ...(this.relayKey ? { key: this.relayKey } : {}),
@@ -1611,6 +1654,10 @@ export class Hosts {
               return host ? [host] : []
             })
           : []
+        if (message.relayNodes !== undefined) {
+          const parsedNodes = parseClientRelayNodes(message.relayNodes)
+          if (parsedNodes) this.relayNodesState = parsedNodes
+        }
         this.setRemoteHosts(parsed)
         break
       }
@@ -1650,6 +1697,15 @@ export class Hosts {
         break
       case 'remote-host:admin-call':
         void this.answerAdmin(message)
+        break
+      case 'remote-host:relay-unauthorized':
+        if (
+          typeof message.token === 'string' &&
+          message.token.length > 0 &&
+          message.token.length <= MAX_STRING
+        ) {
+          this.options.relayUnauthorized?.(message.token)
+        }
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
@@ -1801,6 +1857,17 @@ export class Hosts {
           ).then((error) => this.agent.post({ type: 'plugin-secret-result', callId, error }))
         }
         break
+      case 'host:bot-webhook-secret':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
+          const run = this.options.botWebhookSecret
+          void (
+            run
+              ? run(message.entryId, message.value)
+              : Promise.resolve('The daemon keeps no secrets for webhook entries.')
+          ).then((error) => this.agent.post({ type: 'bot-webhook-secret-result', callId, error }))
+        }
+        break
       case 'host:trash-call':
         if (Number.isSafeInteger(message.callId)) {
           // Under Node.js the host reaches no system trash, so a delete there asks to remove for good.
@@ -1836,6 +1903,9 @@ export class Hosts {
         if (attention) this.remote.post({ type: 'remote-host:attention', attention })
         break
       }
+      case 'host:sound':
+        // Headless daemon hosts do not play local desktop notification sounds.
+        break
       case 'host:waiting':
         if (typeof message.sessions === 'object' && message.sessions !== null) {
           this.waiting = message.sessions
@@ -1869,6 +1939,7 @@ export class Hosts {
       case 'host:badge':
       case 'host:busy-changed':
       case 'host:routines-working':
+      case 'host:bot-work-working':
       case 'host:media-grant':
       case 'host:media-revoke':
       case 'host:service-port':

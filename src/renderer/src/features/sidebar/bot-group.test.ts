@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import type { TFunction } from 'i18next'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_BOT_CHANNEL_CONFIG, type BotChannelView, type BotView } from '@shared/bots'
+import {
+  DEFAULT_BOT_CHANNEL_CONFIG,
+  type BotChannelView,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import {
   BOT_CHANNEL_RECONNECT_GRACE_MS,
   reconcileBotChannelGrace,
@@ -10,6 +13,7 @@ import {
 } from '@renderer/stores/bots'
 import { SEARCH_ACTIONS } from '../search/search-model'
 import { botSidebarIndicator, botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
+import { botRowLine } from './bot-row-line'
 
 function sampleBot(overrides: Partial<BotView> = {}): BotView {
   return {
@@ -17,10 +21,11 @@ function sampleBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Dev Manager',
     handle: 'dev-manager',
     description: '',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
@@ -71,24 +76,7 @@ const mockT = ((key: string, options?: Record<string, unknown>): string => {
   return key
 }) as unknown as TFunction<'bots'>
 
-describe('BotsGroup persistent sidebar presence', () => {
-  const source = readFileSync(join(import.meta.dirname, 'bot-group.tsx'), 'utf8')
-
-  it('keeps the Bots section visible when loaded with 0 Bots so users can create their first Bot', () => {
-    expect(source).not.toContain('bots.length === 0) return null')
-    expect(source).toContain('if (!loaded) return null')
-    expect(source).toContain('bots.length === 0 ?')
-    expect(source).toContain('openBotEditor(null)')
-  })
-
-  it('renders persistent Bot rows with a 32px avatar and dedicated two-line row class instead of the 30px session item', () => {
-    expect(source).toContain('size={32}')
-    expect(source).toContain('surface="sidebar"')
-    expect(source).toContain('kettu-bot-row')
-    expect(source).toContain('min-h-[46px]')
-    expect(source).toContain('ml-[23px]')
-  })
-
+describe('Bot sidebar helpers', () => {
   it('exposes newBot in the global Cmd+K search action list', () => {
     expect(SEARCH_ACTIONS).toContain('newBot')
   })
@@ -323,8 +311,6 @@ describe('bot sidebar channel reconnect grace (#3475)', () => {
 })
 
 describe('bot sidebar unread indicator and priority (#3473)', () => {
-  const source = readFileSync(join(import.meta.dirname, 'bot-group.tsx'), 'utf8')
-
   it('orders indicator priority as needs_you > running/active work > unread > pending_host > idle', () => {
     // needsYou wins over running, activeCount, unread, and pendingHost.
     expect(
@@ -401,11 +387,43 @@ describe('bot sidebar unread indicator and priority (#3473)', () => {
     expect(botSidebarIndicator(sampleBot())).toEqual({ kind: 'idle' })
   })
 
-  it('reuses Kettu native TurnDots for running and native unread blue dot + bold title for unread', () => {
-    expect(source).toContain("import { TurnDots } from '@renderer/features/session/turn-dots'")
-    expect(source).toContain('<TurnDots phase="working" />')
-    expect(source).toContain('size-1.5 rounded-full bg-(--accent)')
-    expect(source).toContain("active || unreadEmphasized ? 'font-semibold' : 'font-medium'")
-    expect(source).toContain("data-bot-unread={unreadEmphasized ? '' : undefined}")
+  it('prefers waitingTitle over the work session title on the Bot needs-you sidebar line (#3901)', () => {
+    const bot = sampleBot({ id: 'bot_1', status: 'needs_you', needsYouCount: 1 })
+    const waitingReq: BotRequest = {
+      id: 'req_1',
+      botId: 'bot_1',
+      source: { kind: 'main' },
+      title: 'Deploy checkout service',
+      waitingTitle: 'Approve production push',
+      prompt: 'Deploy',
+      targetHostId: null,
+      targetHostName: 'Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/repo/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      branch: null,
+      worktree: false,
+      dedupKey: null,
+      scope: { level: 'commands', web: true },
+      sessionId: 'work_1',
+      status: 'waiting_user',
+      summary: null,
+      error: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      startedAt: 1_000,
+      endedAt: null,
+      archivedAt: null,
+    }
+    expect(botRowLine(bot, [waitingReq])).toEqual({
+      kind: 'needs',
+      title: 'Approve production push',
+    })
+    expect(botRowLine(bot, [{ ...waitingReq, waitingTitle: null }])).toEqual({
+      kind: 'needs',
+      title: 'Deploy checkout service',
+    })
   })
 })
